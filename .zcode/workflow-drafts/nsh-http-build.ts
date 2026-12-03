@@ -1,8 +1,3 @@
-// nsh-http build — six areas, each through its own implement → audit → unit tests chain,
-// plus native captures and vision judging where an area has a screen, and one whole-tree
-// smoke at the final join. Decision experiments lead; library areas scaffold structure
-// immediately and wait for docs/decision.md before transport code.
-
 const MODELS = {
   flash: model("account:zai-individual-coding-plan/GLM-5.3-Flash$high"),
 };
@@ -20,12 +15,10 @@ async function specialist(name: string, fallback: string): Promise<{ persona: st
     try {
       const raw = await files.read(p);
       return { persona: adapter + raw.replace(/^---\n[\s\S]*?\n---\n/, "").trim(), source: p };
-    } catch { /* try the next source */ }
+    } catch { }
   }
   return { persona: fallback, source: "fallback" };
 }
-
-// ---------- shared ask text ----------
 
 const NO_GIT =
   "Work directly in the current checkout at /Users/hmziq/fo/nsh-http — no branches, no worktrees, " +
@@ -105,54 +98,36 @@ Predetermined test file names (docs/behavior.md references them; both suites mus
 - App test dirs keep unit tests under tests/unit/ and capture tests under tests/capture/ so the unit gate can target tests/unit explicitly.
 `;
 
-// ---------- typed results ----------
-
-/** One actionable problem; auditors return ONLY these, never pass notes. */
 interface Finding {
-  /** Workspace-relative path, with a line when it applies. */
   path: string;
-  /** One sentence: what is wrong, not how to fix it. */
   problem: string;
-  /** How much it matters. Reserve "high" for a crash, data loss or a wrong result. */
   severity: "low" | "medium" | "high";
 }
 
 interface SpecialistResult {
-  /** One sentence copied VERBATIM from your specialist contract (your system prompt) that most shaped this work. */
   contractLine?: string;
 }
 
 interface ImplementResult extends SpecialistResult {
-  /** True when your own scoped gates all pass. The script re-runs the gates itself; never claim a gate you did not run. */
   done: boolean;
-  /** Two or three sentences: what was built. */
   summary: string;
-  /** Anything you could not verify, with the reason. */
   unverified: string[];
-  /** Bugs found in read-only sibling repos or NSH itself. */
   upstream: string[];
 }
 
 interface AuditResult extends SpecialistResult {
-  /** Actionable findings only; an empty array means the audit found nothing. */
   findings: Finding[];
 }
 
 interface DeviceReport {
-  /** True only when every dispatched capture ran and its file exists on disk. */
   ok: boolean;
-  /** One row per capture: target, absolute PNG path, one-line observation. */
   captures: { target: string; path: string; note: string }[];
-  /** What could not run and why (device missing, build failed, wrong device claimed the slot). */
   issues: string[];
 }
 
 interface VisionVerdict {
-  /** True only when every PNG was viewed and every dispatched criterion holds. */
   pass: boolean;
-  /** One row per PNG you actually opened. */
   perPng: { path: string; verdict: "pass" | "fail"; note: string }[];
-  /** Actionable findings only. */
   findings: Finding[];
 }
 
@@ -167,9 +142,7 @@ interface AreaOutcome {
   status: "done" | "failed";
   summary: string;
   rounds: { audit: number; tests: number };
-  /** True when the audit loop hit its round cap with findings left. */
   auditConverged: boolean;
-  /** True when the unit-test gate loop hit its round cap with failures left. */
   testsConverged: boolean;
   blockers: string[];
   unverified: string[];
@@ -182,7 +155,6 @@ interface Gate {
   cmd: string;
   args: string[];
   timeoutMs: number;
-  /** True for nsh build gates: exit 0 is not enough, no warn line may appear. */
   noWarnings?: boolean;
 }
 
@@ -191,8 +163,6 @@ interface GateFail {
   exitCode: number;
   output: string;
 }
-
-// ---------- board ----------
 
 artifact.board("areas", {
   key: "name",
@@ -203,8 +173,6 @@ artifact.board("areas", {
 function announce(name: string, phase: string, summary: string): void {
   report({ name, phase, summary }, "areas");
 }
-
-// ---------- gate helpers ----------
 
 async function runGates(gates: Gate[]): Promise<GateFail[]> {
   const fails: GateFail[] = [];
@@ -279,7 +247,6 @@ async function askVerified<T extends SpecialistResult>(
   return { res: first, verified: false };
 }
 
-// Bounded poll for the decision gate: docs/decision.md exists and states its Decision.
 async function awaitDecision(areaKey: string): Promise<boolean> {
   for (let i = 0; i < 90; i++) {
     const exists = await world.run("test", ["-s", "docs/decision.md"], { timeoutMs: 15000 });
@@ -311,8 +278,6 @@ async function readEcho(): Promise<EchoInfo> {
   }
   return { ok: false, port: 0, note: "tools/echo-server/.runtime.json has no usable port" };
 }
-
-// ---------- gate sets (command names are compile-time literals) ----------
 
 function rustGates(): Gate[] {
   return [
@@ -351,8 +316,6 @@ function smokeGates(echo: EchoInfo): Gate[] {
   return gates;
 }
 
-// ---------- shared specialists ----------
-
 const nshPersona = await specialist("z-nsh-engineer", "You are a careful Native Shell app engineer working on one area of a parallel build.");
 const rustPersona = await specialist("z-rust-engineer", "You are a careful Rust library engineer working on one area of a parallel build.");
 const asyncPersona = await specialist("z-rust-async-engineer", "You are a careful Rust async engineer working on one area of a parallel build.");
@@ -373,8 +336,6 @@ Operational facts for this machine:
 `;
 
 const device = agent("device·operator", { system: devicePersona.persona + DEVICE_ENV, model: MODELS.flash });
-
-// ---------- area 6a: the echo server (examples-and-docs' first deliverable, started early) ----------
 
 const ECHO_SPEC = `
 You are building tools/echo-server for the nsh-http repository — the local sandbox every other area
@@ -423,8 +384,6 @@ async function bootstrapEcho(): Promise<EchoInfo> {
   }
 }
 
-// ---------- area 1: decision ----------
-
 const DECISION_ASK = `
 You own the decision work for nsh-http: real experiments on installed nsh 0.4.0 and docs/decision.md.
 Files you own: docs/decision.md, docs/evidence/decision/**, scratch/** (throwaway experiment apps; delete tools/… nothing else), and one edit: APPEND these lines to the existing .gitignore (no other area touches it): "scratch/", "tools/echo-server/.runtime.json", "tools/echo-server/.runtime.log", "/tmp logs none".
@@ -467,7 +426,6 @@ async function decisionArea(): Promise<AreaOutcome> {
       const fails: GateFail[] = [];
       for (const g of DECISION_GATE) {
         const r = await world.run(g.cmd, g.args, { timeoutMs: g.timeoutMs });
-        // grep -c prints the count; require at least 5 experiment results.
         if (g.args[0] === "-c" && r.exitCode === 0) {
           const count = Number(r.stdout.trim());
           if (!(count >= 5)) fails.push({ cmd: "grep -c Result: docs/decision.md", exitCode: count, output: `only ${count} Result: lines` });
@@ -515,8 +473,6 @@ async function decisionArea(): Promise<AreaOutcome> {
     };
   }
 }
-
-// ---------- area 2: rust client ----------
 
 const RUST_SCAFFOLD = `
 PART 1 — scaffold the Rust workspace for nsh-http (structure only; core implementation comes in your next instruction).
@@ -602,8 +558,6 @@ async function rustClientArea(): Promise<AreaOutcome> {
   }
 }
 
-// ---------- area 3: ts client ----------
-
 const TS_SCAFFOLD = `
 PART 1 — scaffold the TypeScript package packages/nsh-http (structure only; core comes next).
 Files you own for the whole area: packages/nsh-http/** EXCEPT src/monitor.ts, src/streaming.ts, src/sse.ts and src/upload.ts whose CONTENTS later areas own (you create their skeletons now), packages/nsh-http/tests/** (same rule), and you delete packages/nsh-http/src/.gitkeep, packages/nsh-http/tests/.gitkeep and packages/nsh-http/.gitkeep when real files exist.
@@ -675,8 +629,6 @@ async function tsClientArea(): Promise<AreaOutcome> {
   }
 }
 
-// ---------- area 4: monitor ----------
-
 const MONITOR_RUST_ASK = `
 Implement the monitor's Rust half in crates/nsh-http (you own src/monitor.rs and tests/monitor.rs from here on; do not edit any other file, including lib.rs and the client's modules).
 Read docs/decision.md first (transport + ttfbMs honesty) and the current src/monitor.rs skeleton the core area left.
@@ -733,7 +685,6 @@ async function monitorArea(rust: Promise<AreaOutcome>, ts: Promise<AreaOutcome>,
 
     const [rustRes, tsRes] = await Promise.all([rustWork, tsWork]);
 
-    // One auditor per domain per round; findings merged.
     const audit = await auditLoop(
       key,
       async (round) => {
@@ -772,7 +723,6 @@ async function monitorArea(rust: Promise<AreaOutcome>, ts: Promise<AreaOutcome>,
       await Promise.all(jobs);
     });
 
-    // Native captures + vision judging (criterion 7) — only when the screen and the echo server exist.
     const unverified = degraded.concat(rustRes.res.unverified, tsRes.res.unverified);
     let evidence = ["docs/evidence/monitor/"];
     if (tsOk && echo.ok) {
@@ -819,8 +769,6 @@ async function monitorArea(rust: Promise<AreaOutcome>, ts: Promise<AreaOutcome>,
     };
   }
 }
-
-// ---------- area 5: streaming and uploads ----------
 
 const STREAMING_RUST_ASK = `
 Implement streaming and uploads' Rust half in crates/nsh-http (you own src/streaming.rs, src/sse.rs, src/multipart.rs and tests/streaming.rs, tests/sse.rs, tests/multipart.rs, tests/live_streams.rs from here on; do not edit any other file, including lib.rs).
@@ -928,8 +876,6 @@ async function streamingArea(rust: Promise<AreaOutcome>, ts: Promise<AreaOutcome
   }
 }
 
-// ---------- area 6: examples and docs ----------
-
 const DEMO_ASK = (echo: EchoInfo) => `
 Build the two demo apps and the docs for nsh-http. Files you own: examples/demo-rs/**, examples/demo-ts/**, README.md, docs/upstream-issues.md; delete examples/.gitkeep and tools/echo-server/.gitkeep when real content exists. The echo server is already running on 127.0.0.1:${echo.port} (port also in tools/echo-server/.runtime.json). The libraries exist: crates/nsh-http (Rust) and packages/nsh-http (TS).
 
@@ -969,8 +915,6 @@ async function examplesArea(rust: Promise<AreaOutcome>, ts: Promise<AreaOutcome>
 
     const apps = agent("examples·apps", { system: nshPersona.persona, model: MODELS.flash });
     if (!echo.ok) {
-      // The bootstrap ran before the cores finished; if it lost the race, this area's own
-      // implementer brings the server up before any demo work starts.
       degraded.push(`echo bootstrap failed earlier (${echo.note}); this area is bringing the server up itself`);
       await apps.ask<ImplementResult>(`The echo server did not come up during the early bootstrap (${echo.note}). Start it exactly as tools/echo-server/README.md documents (detached bun process, write tools/echo-server/.runtime.json with the real port), verify curl -sf http://127.0.0.1:<port>/health, and continue with the demo build against that port.`);
       echo = await readEcho();
@@ -1058,8 +1002,6 @@ async function examplesArea(rust: Promise<AreaOutcome>, ts: Promise<AreaOutcome>
   }
 }
 
-// ---------- the fan-out: every area advances through its own chain ----------
-
 phase("Advance every area through its own chain in parallel — decision leads, libraries follow it, monitor and streaming join the finished cores");
 
 announce("decision", "implementing", "experiments on nsh 0.4.0 begin now");
@@ -1080,8 +1022,6 @@ const pExamples = examplesArea(pRust, pTs, pDecision, pEcho);
 const outcomes: AreaOutcome[] = await Promise.all([pDecision, pRust, pTs, pMonitor, pStreaming, pExamples]);
 const failed = outcomes.filter((o) => o.status === "failed");
 log(`all six areas settled: ${outcomes.length - failed.length} done, ${failed.length} failed`);
-
-// ---------- whole-tree smoke, once, then fix rounds until clean (cap 3) ----------
 
 phase("Smoke the whole tree once and fix what it finds, until zero issues or the round cap");
 
@@ -1109,8 +1049,6 @@ for (let round = 1; round <= 3; round++) {
     `The whole-tree smoke found these failing gates. Fix the underlying causes across the tree — cargo gates at the repo root, nsh gates per app dir, bun gate in tools/echo-server. Never weaken, skip or delete a check; if a failure is an honest environment limit, say so in unverified instead of forcing it:\n${JSON.stringify(smokeFails)}`,
   );
 }
-
-// ---------- final status, evidence, handover ----------
 
 phase("Write docs/STATUS.md from the evidence and hand over");
 
