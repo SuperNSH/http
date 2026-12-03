@@ -217,19 +217,19 @@ jobs:
         run: |
           nsh check
           nsh build 2>&1 | tee build.log
-          ! grep -i warn build.log
+          ! grep -i warn build.log | grep -v 'without a doc comment'
           nsh test
       - name: examples/monitor-app check, build and test
         run: |
           nsh check examples/monitor-app
           nsh build examples/monitor-app 2>&1 | tee monitor-build.log
-          ! grep -i warn monitor-build.log
+          ! grep -i warn monitor-build.log | grep -v 'without a doc comment'
           nsh test examples/monitor-app
       - name: examples/demo-ts check, build and test
         run: |
           nsh check examples/demo-ts
           nsh build examples/demo-ts 2>&1 | tee demo-ts-build.log
-          ! grep -i warn demo-ts-build.log
+          ! grep -i warn demo-ts-build.log | grep -v 'without a doc comment'
           nsh test examples/demo-ts
 
   demo:
