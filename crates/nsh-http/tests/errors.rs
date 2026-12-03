@@ -1,6 +1,3 @@
-//! Behavior row 3: the six-case error taxonomy, every case through the client
-//! on stub routes, refused-by-capability kept distinct from network failure.
-
 mod common;
 
 use std::sync::{Arc, OnceLock};
@@ -26,12 +23,8 @@ struct Nothing;
 
 static ERRORS: OnceLock<Fixture<Nothing>> = OnceLock::new();
 
-/// One route per error case; each scenario names its route and shows the
-/// error's taxonomy word.
 fn errors_rig() -> common::Rig {
     let refused: StubHandler = Arc::new(|_request: HttpRequest, reply: StubReply| {
-        // The engine's exact refusal message for an undeclared host, relayed
-        // through the stub the way the engine relays its own.
         reply.send(common::failing(
             "fetch GET http://evil.io/ is not granted: add `evil.io` to capabilities.network in nsh.json",
         ));
@@ -67,10 +60,7 @@ fn errors_rig() -> common::Rig {
                 StubRoute::Handler(cancelled),
             ),
         ],
-        |builder| {
-            // One attempt, whatever happens: the taxonomy is the subject here.
-            builder.retry(nsh_http::RetryPolicy::off()).build()
-        },
+        |builder| builder.retry(nsh_http::RetryPolicy::off()).build(),
         Nothing,
         |_| Root::of::<ErrorsApp>(),
     )
@@ -106,7 +96,6 @@ fn ErrorsApp() -> impl IntoElement {
             scenario
                 .lines
                 .update(|all| all.push(format!("{name}:{kind}")));
-            // The refusal carries the URL and the capability it needs.
             if name == "refused"
                 && matches!(&error, Error::RefusedByCapability { message } if message.contains("evil.io"))
             {
@@ -143,7 +132,6 @@ fn every_error_lands_in_its_own_case() {
     }
     assert!(common::shows_containing(&rig.app, "refused-url true"));
     assert!(common::shows_containing(&rig.app, "http-body 404 true"));
-    // The wrong shape decodes as a decode failure, not a network one.
     let events = rig.events.lock().unwrap();
     assert_eq!(events.len(), 6);
 }
@@ -159,7 +147,6 @@ fn refusal_is_a_different_error_from_a_network_failure() {
     assert!(matches!(refused, Error::RefusedByCapability { .. }));
     assert!(matches!(network, Error::Network { .. }));
     assert!(matches!(cancelled, Error::Cancelled));
-    // `ERR_ACCESS_DENIED` maps to refusal wherever the host phrases it so.
     assert!(matches!(
         Error::classify("ERR_ACCESS_DENIED: network".to_owned()),
         Error::RefusedByCapability { .. }
@@ -167,8 +154,6 @@ fn refusal_is_a_different_error_from_a_network_failure() {
     assert_ne!(refused, network);
     assert!(!refused.is_retryable());
 }
-
-// --- a streamed request body is refused loudly, never sent empty --------------
 
 struct StreamProbe {
     calls: Arc<AtomicUsize>,
@@ -183,8 +168,6 @@ fn stream_rig() -> common::Rig {
         counter.fetch_add(1, Ordering::SeqCst);
         Ok(common::as_http(&json(200, r#"{"sent":true}"#)))
     });
-    // The client keeps its DEFAULT retry policy: the refusal must surface in
-    // one attempt, without burning the budget on a caller mistake.
     Fixture::start(
         &STREAM,
         vec![],
@@ -233,17 +216,11 @@ fn a_streamed_request_body_fails_loudly_instead_of_sending_empty() {
         "the error names the decision doc: {:?}",
         rig.app.screen().texts()
     );
-    // The mock never saw a request: nothing went out, empty or otherwise.
     let fixture = STREAM.get().expect("fixture");
     assert_eq!(fixture.extra.calls.load(Ordering::SeqCst), 0);
-    // With the default retry policy in force, zero events means the refusal
-    // surfaced in a single attempt: no sends, no backoff waits, no burned
-    // retry budget.
     let events = rig.events.lock().unwrap();
     assert_eq!(events.len(), 0, "the refusal is not an attempt");
 }
-
-// --- the engine's own refusal, from a root that declares its network ----------
 
 static GATE: OnceLock<Fixture<Nothing>> = OnceLock::new();
 

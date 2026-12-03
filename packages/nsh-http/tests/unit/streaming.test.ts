@@ -1,8 +1,3 @@
-// Streaming request and response bodies (behavior row 13): download progress from
-// Content-Length and from chunk counts, streamed request bodies, mid-stream cancel,
-// and a bodyless response. The stub network answers whole bodies (its response shape
-// has no chunked form, per .nsh/types/nsh/test.d.ts), so paced chunks come from an
-// in-app transport over the platform Response, paced on the manual clock.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -94,8 +89,5 @@ test("a streamed request body round-trips through the stub network", async () =>
   });
   await app.press("id:open-Stream");
   await app.press("id:stream-stub");
-  // The stub cannot materialize a streamed body: its request body is null, where a
-  // plain string body would arrive as text. Seeing null proves the body went out as a
-  // stream, and the decoded answer proves the attempt completed end to end.
   await app.waitFor("text:stream-through seen null");
 });

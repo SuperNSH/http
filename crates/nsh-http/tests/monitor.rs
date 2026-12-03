@@ -1,10 +1,3 @@
-//! Behavior rows 11-12 (monitor): ring-buffer eviction, aggregates math
-//! (count, error rate, p50, p95) on the manual clock, redaction — a token in
-//! a URL or a header never appears in a recorded event (criterion 8) —
-//! sampling, the client's observer seam, the standalone instrumented fetch,
-//! and the frozen NetworkEvent wire shape. No real network: stubs and the
-//! manual clock only.
-
 mod common;
 
 use std::sync::{Arc, OnceLock};
@@ -18,8 +11,6 @@ use nsh_http::{BoxFuture, CallOptions, NetworkEvent, RetryPolicy, Transport};
 
 use common::{Fixture, ORIGIN_MS, TEST_BASE, delayed, json, route, shows_containing};
 
-/// One hand-built attempt for the pure-unit tests: GET `https://{host}{path}`,
-/// the given duration, everything else fixed.
 fn event(id: &str, host: &str, path: &str, duration_ms: u64, error: Option<&str>) -> NetworkEvent {
     NetworkEvent {
         id: id.to_owned(),
@@ -37,8 +28,6 @@ fn event(id: &str, host: &str, path: &str, duration_ms: u64, error: Option<&str>
         initiator: None,
     }
 }
-
-// --- Row 11: ring buffer and aggregates -------------------------------------
 
 #[test]
 fn ring_buffer_evicts_oldest_past_capacity() {
@@ -58,7 +47,6 @@ fn ring_buffer_evicts_oldest_past_capacity() {
 #[test]
 fn aggregates_use_nearest_rank_percentiles() {
     let monitor = Monitor::new();
-    // Durations shuffled on purpose; the monitor must sort them itself.
     monitor.record(&event("e0", "h.test", "/a", 10, None));
     monitor.record(&event("e1", "h.test", "/a", 30, None));
     monitor.record(&event("e2", "h.test", "/a", 20, Some("network: io: reset")));
@@ -68,7 +56,6 @@ fn aggregates_use_nearest_rank_percentiles() {
     let host = &monitor.host_stats()["h.test"];
     assert_eq!((host.count, host.errors), (5, 1));
     assert!((host.error_rate - 0.2).abs() < 1e-9);
-    // Sorted [10,20,30,40,50]: p50 is the 3rd, p95 the 5th.
     assert_eq!(host.p50_ms, Some(30));
     assert_eq!(host.p95_ms, Some(50));
 
@@ -76,16 +63,12 @@ fn aggregates_use_nearest_rank_percentiles() {
     let a = &paths["/a"];
     assert_eq!((a.count, a.errors), (3, 1));
     assert!((a.error_rate - 1.0 / 3.0).abs() < 1e-9);
-    // Sorted [10,20,30]: p50 is the 2nd, p95 the 3rd.
     assert_eq!((a.p50_ms, a.p95_ms), (Some(20), Some(30)));
     let b = &paths["/b"];
     assert_eq!((b.count, b.errors), (2, 0));
     assert_eq!(b.error_rate, 0.0);
-    // Sorted [40,50]: p50 is the 1st, p95 the 2nd.
     assert_eq!((b.p50_ms, b.p95_ms), (Some(40), Some(50)));
 
-    // Even sizes: sorted [3,5,7,9] — p50 the 2nd, p95 the 4th. One attempt:
-    // both percentiles are the attempt itself.
     let even = Monitor::new();
     even.record(&event("x0", "h.test", "/x", 7, None));
     even.record(&event("x1", "h.test", "/x", 3, None));
@@ -120,8 +103,6 @@ fn WiringApp() -> impl IntoElement {
 
 static WIRING: OnceLock<Fixture<Arc<Monitor>>> = OnceLock::new();
 
-/// Six client attempts on the manual clock: delays 0/40/80/160/320 ms and one
-/// transport failure (no retries), all fed to the monitor through its observer.
 fn wiring_rig() -> common::Rig {
     let monitor = Arc::new(Monitor::new());
     Fixture::start(
@@ -177,9 +158,6 @@ fn client_attempts_feed_host_and_path_aggregates_on_the_manual_clock() {
         "one event per attempt, no retries"
     );
 
-    // Sorted durations ≈ [0, 0, 40, 80, 160, 320]: p50 is the 3rd (the 40 ms
-    // attempt), p95 the 6th (the 320 ms attempt); the manual clock keeps the
-    // attempts at their delays, so tight bounds around the exact values hold.
     let host = &monitor.host_stats()["127.0.0.1"];
     assert_eq!((host.count, host.errors), (6, 1));
     assert!((host.error_rate - 1.0 / 6.0).abs() < 1e-9);
@@ -214,7 +192,6 @@ fn client_attempts_feed_host_and_path_aggregates_on_the_manual_clock() {
     assert_eq!((dead.count, dead.errors), (1, 1));
     assert_eq!(dead.error_rate, 1.0);
 
-    // A live client-fed event carries exactly the frozen keys, no extras.
     let wire = serde_json::to_value(&monitor.events()[0]).unwrap();
     let mut keys: Vec<&str> = wire
         .as_object()
@@ -242,8 +219,6 @@ fn client_attempts_feed_host_and_path_aggregates_on_the_manual_clock() {
         ]
     );
 }
-
-// --- Row 12: redaction (criterion 8), sampling, standalone fetch -------------
 
 #[component]
 fn UrlApp() -> impl IntoElement {
@@ -286,7 +261,6 @@ fn url_rig() -> common::Rig {
 #[test]
 fn a_token_in_the_url_never_reaches_a_recorded_event() {
     let mut rig = url_rig();
-    // No delayed route: the scenario completes on its own pump.
     rig.app.wait_for("text:done").unwrap();
 
     let monitor = URL_SECRET.get().unwrap().extra.clone();
@@ -312,8 +286,6 @@ fn a_token_in_the_url_never_reaches_a_recorded_event() {
     );
 }
 
-/// A transport whose failure echoes the request's headers, as stacks that
-/// debug-print the request do: tuple-debug and `name: value` shapes.
 struct EchoTransport;
 
 impl Transport for EchoTransport {
@@ -512,9 +484,6 @@ fn the_recorded_event_serializes_to_the_frozen_wire_shape() {
         initiator: Some("pull-to-refresh".to_owned()),
     });
 
-    // Whole-object equality: the frozen keys, nothing missing, nothing extra,
-    // nulls exactly where the shape says (`ttfbMs` is null on Rust,
-    // docs/decision.md).
     assert_eq!(
         serde_json::to_value(&monitor.events()[0]).unwrap(),
         serde_json::json!({
@@ -604,7 +573,6 @@ fn standalone_rig() -> common::Rig {
                 common::failing("io: connection reset"),
             ),
         ],
-        // No observer on the client: the monitor records its own fetches.
         |builder| builder.build(),
         monitor,
         |_| Root::of::<StandaloneApp>(),

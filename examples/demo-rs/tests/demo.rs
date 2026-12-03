@@ -1,9 +1,3 @@
-//! Headless: the demo suite on `StubNetwork` and a manual clock — the stub
-//! `/slow` answers after 50 manual milliseconds and the refresh timer moves
-//! with the clock. No server, no real time. The routes' base mirrors the
-//! app's own port resolution (`ECHO_PORT`, else `.runtime.json`, else 8123),
-//! so the tests hold wherever the pinned server is.
-
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -11,8 +5,6 @@ use nsh_core::platform::HttpRequest;
 use nsh_engine::{Clock, EngineConfig, Root};
 use nsh_testing::{Headless, StubHandler, StubNetwork, StubReply, StubResponse, StubRoute};
 
-/// The port the app under test resolves, by the same steps as
-/// `nsh_app_demo_rs`'s private `echo_port`.
 fn echo_base() -> String {
     if let Ok(raw) = std::env::var("ECHO_PORT") {
         return format!("http://127.0.0.1:{raw}");
@@ -48,8 +40,6 @@ struct Rig {
 
 fn rig() -> Rig {
     let base = echo_base();
-    // The stub /token speaks the echo server's contract: only `Bearer
-    // refreshed` passes, so every send 401s until the refresh replays.
     let token: StubHandler = Arc::new(move |request: HttpRequest, reply: StubReply| {
         let bearer = request
             .headers
@@ -114,7 +104,6 @@ fn the_demo_runs_fast_slow_and_one_shared_refresh_on_stubs() {
         "all three posts succeeded"
     );
     assert!(shows_containing(&rig.app, "failed 0"), "none failed");
-    // Three sends plus three replays, every replay carrying the fresh token.
     let requests = rig.network.requests();
     let posts: Vec<_> = requests
         .iter()
@@ -133,7 +122,6 @@ fn the_demo_runs_fast_slow_and_one_shared_refresh_on_stubs() {
         3,
         "the replays carried the refreshed token"
     );
-    // The observer stamped each attempt with its duration.
     assert!(
         shows_containing(&rig.app, "event /slow "),
         "the slow attempt was observed"

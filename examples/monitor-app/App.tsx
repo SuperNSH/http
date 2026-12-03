@@ -2,17 +2,12 @@ import { List, mount, platform, signal, Storage, Text, View } from "nsh";
 import { createClient, type Aggregate, type HttpClient, type NetworkEvent, type Observer, instrumentedFetch, Monitor } from "nsh-http";
 import { SearchInput } from "./ui/input";
 
-// README's port contract: the echo server pins to 127.0.0.1:8123 and falls through
-// 8123..8132 on EADDRINUSE; the Android emulator reaches the host as 10.0.2.2. The
-// screen sweeps the same window per host, host first, ports ascending.
 const WINDOW_START = 8123;
 const WINDOW_END = 8132;
 const CANDIDATES = [
   ...Array.from({ length: WINDOW_END - WINDOW_START + 1 }, (_, i) => `http://127.0.0.1:${WINDOW_START + i}`),
   ...Array.from({ length: WINDOW_END - WINDOW_START + 1 }, (_, i) => `http://10.0.2.2:${WINDOW_START + i}`),
 ];
-// Per-candidate probe budget: candidates with nothing behind them reject at once
-// (refused) or at this timeout, so the sweep stays bounded.
 const PROBE_TIMEOUT = 500;
 
 function CallRow(props: { event: () => NetworkEvent }) {
@@ -67,13 +62,11 @@ function App() {
           return;
         }
       } catch {
-        // Nothing answered here; the next candidate, or the none state, follows.
       }
     }
     base.set(null);
   })();
 
-  // Capture tests read this back to name their screenshots per target.
   Storage.setItem("platform", platform.os).catch(() => undefined);
 
   const visible = () => {
@@ -83,7 +76,6 @@ function App() {
     return sorted.filter((event) => event.host.toLowerCase().includes(needle) || event.path.toLowerCase().includes(needle));
   };
 
-  // Reads calls() so the binding recomputes whenever the monitor records.
   const aggregates = (): [string, Aggregate][] => (calls().length === 0 ? [] : Object.entries(monitor.byHost()));
 
   const baseLine = () => {

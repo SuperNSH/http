@@ -1,14 +1,3 @@
-//! Behavior row 13, the Rust half: response bodies, download progress, upload
-//! progress — with the honest 0.6.0 limits (docs/decision.md, experiment 2)
-//! asserted, not just documented: progress fires exactly once, when the whole
-//! body is in, because that is the only moment the transport observes.
-//!
-//! The stub cannot stream a body in pieces (`StubNetwork` answers whole) —
-//! which is the same shape the production Rust transport gives, so these
-//! tests exercise the real contract. The wire-level proof (a real server
-//! dripping chunks, a real `Content-Length` on `/bytes/:n`) lives in
-//! `tests/live_streams.rs`.
-
 mod common;
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,7 +9,6 @@ use nsh_http::{CallOptions, Error, RetryPolicy};
 
 use common::{Fixture, TEST_BASE, json, route};
 
-/// A collector for progress reports and the sink that feeds it.
 fn progress_collector() -> (Arc<Mutex<Vec<Progress>>>, streaming::ProgressSink) {
     let seen: Arc<Mutex<Vec<Progress>>> = Arc::default();
     let sink = seen.clone();
@@ -32,11 +20,8 @@ fn progress_collector() -> (Arc<Mutex<Vec<Progress>>>, streaming::ProgressSink) 
     (seen, sink)
 }
 
-// --- download ------------------------------------------------------------------
-
 static FILE: OnceLock<Fixture<()>> = OnceLock::new();
 
-/// An 8-byte body with an honest `Content-Length`.
 fn file_rig() -> common::Rig {
     let mut response = json(200, "the-body");
     response
@@ -101,7 +86,6 @@ fn a_download_reports_the_whole_body_once_with_the_content_length_total() {
         "one report, at completion: {:?}",
         rig.app.screen().texts()
     );
-    // The event's response_bytes agree with the transport's single resolution.
     let events = rig.events.lock().unwrap();
     assert_eq!(events[0].response_bytes, Some(8));
     assert_eq!(
@@ -148,8 +132,6 @@ fn LengthlessApp() -> impl IntoElement {
     scenario.view()
 }
 
-/// No `Content-Length`: the total is `None` and the (complete) byte count is
-/// what progress reports — the body itself is still whole.
 #[test]
 fn without_a_content_length_the_total_is_none_and_the_byte_count_stands() {
     let mut rig = lengthless_rig();
@@ -159,8 +141,6 @@ fn without_a_content_length_the_total_is_none_and_the_byte_count_stands() {
         "lenless bytes=14 total=None reports=1"
     ));
 }
-
-// --- a failed download fires no progress ---------------------------------------
 
 static FAILED_FILE: OnceLock<Fixture<()>> = OnceLock::new();
 
@@ -206,8 +186,6 @@ fn a_non_2xx_download_is_a_status_error_and_never_reports_progress() {
         "failed status=500 reports=0"
     ));
 }
-
-// --- upload ---------------------------------------------------------------------
 
 static UPLOAD: OnceLock<Fixture<()>> = OnceLock::new();
 
@@ -267,7 +245,6 @@ fn an_upload_sends_its_whole_body_and_reports_the_exact_size_once() {
         &rig.app,
         "upload status=201 reports=[64 of Some(64)]"
     ));
-    // What went out is exactly what was built, with the content type the call named.
     let requests = rig.network.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(
@@ -284,7 +261,6 @@ fn an_upload_sends_its_whole_body_and_reports_the_exact_size_once() {
         Some("application/octet-stream"),
         "the upload's content type reaches the wire"
     );
-    // The event's request_bytes is the exact built size (docs/decision.md).
     let events = rig.events.lock().unwrap();
     assert_eq!(events[0].request_bytes, Some(64));
 }

@@ -1,9 +1,3 @@
-// SSE with reconnect and Last-Event-ID (behavior row 14): the wire-format parser
-// (id/event/data/retry, comments, multi-line data), reconnect backoff on the manual
-// clock, Last-Event-ID sent on reconnect, a server retry line overriding the backoff,
-// giving up after maxRetries, and cancellation by close() or the caller's signal.
-// The stub network answers whole bodies, so the event streams come from a scripted
-// in-app transport over the platform Response, paced on the manual clock.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -41,7 +35,6 @@ test("a server retry line overrides the reconnect backoff", async () => {
   await app.waitFor("text:sse-retryms 250");
   await app.clock!.runFor(249);
   expect(app.shows("text:sse-opens 1")).toBeTruthy();
-  // No waitFor past here: it would advance the manual clock and mask the timing.
   await app.clock!.runFor(1);
   await app.wait(0);
   expect(app.shows("text:sse-opens 2")).toBeTruthy();
@@ -87,7 +80,6 @@ test("a permanently non-2xx connect ends the source with an error instead of loo
   await app.clock!.runFor(5000);
   expect(app.shows("text:sse-conns 1")).toBeTruthy();
   expect(app.shows("text:sse-errors 1")).toBeTruthy();
-  // The refused connect's body was released, not left open across the end of the source.
   expect(app.shows("text:sse-cancels 1")).toBeTruthy();
 });
 
@@ -108,7 +100,6 @@ test("a huge server retry value is ignored like the Rust u64 parse, so the loop 
   expect(app.shows("text:sse-conns 1")).toBeTruthy();
   await app.clock!.runFor(500);
   expect(app.shows("text:sse-conns 1")).toBeTruthy();
-  // The huge value never became a reconnection time; the plain backoff still reconnects.
   expect(app.shows("text:sse-retryms none")).toBeTruthy();
   await app.clock!.runFor(500);
   await app.waitFor("text:sse-opens 2");

@@ -1,8 +1,3 @@
-// Network monitoring (behavior rows 11-12): ring-buffer capacity, per-host and
-// per-path aggregates, redaction by default with opt-out, sampling, the frozen wire
-// shape of a recorded attempt, and the standalone instrumented fetch. Aggregate
-// fixtures carry fixed durations, so nothing here runs on the real clock; the
-// manual-clock end-to-end through the ready screen lives in examples/monitor-app.
 import { expect, test } from "nsh/test";
 import { createClient } from "../../src/client";
 import {
@@ -94,7 +89,6 @@ test("a token in the URL and secrets in headers never appear in a recorded event
   expect(serialized).not.toContain("key-123");
   expect(recorded[0].url).toBe(`${BASE}/session?token=${REDACTED}&keep=1`);
   expect(recorded[0].path).toBe(`/session?token=${REDACTED}&keep=1`);
-  // The frozen event records no headers at all; this helper is for logs beside the monitor.
   expect(redactHeaders({ authorization: "Bearer x", cookie: "sid=1", "x-api-key": "k", "content-type": "application/json" })).toEqual({
     authorization: REDACTED,
     cookie: REDACTED,
@@ -127,7 +121,6 @@ test("secrets echoed in error and initiator free text never reach the recorded e
       path: "/x?token=url-secret",
       status: null,
       ttfbMs: null,
-      // A transport error quoting the URL: everything past its first `?` is query-shaped.
       error: "Network request failed: GET http://h/x?token=echo-secret: connection refused",
       initiator: "authorization: Bearer sk-header-echo",
     }),
@@ -141,7 +134,6 @@ test("secrets echoed in error and initiator free text never reach the recorded e
   expect(serialized).not.toContain("cookie-echo");
   const [first, second] = monitor.events();
   expect(first?.error).toBe(`Network request failed: GET http://h/x?token=${REDACTED}`);
-  // The whole header value is the secret, scheme included — the Rust mask_headers.
   expect(first?.initiator).toBe(`authorization: ${REDACTED}`);
   expect(second?.error).toBe(`refresh denied: {"set-cookie":"${REDACTED}"}`);
 });
@@ -203,7 +195,6 @@ test("the instrumented fetch records the frozen event per attempt, honest to the
   expect(events[0].responseBytes).toBe(13);
   expect(events[0].error).toBeNull();
   expect(events[0].initiator).toBe("probe");
-  // The body belongs to the caller at the head, so durationMs is the handoff time.
   expect(events[0].durationMs).toBe(events[0].ttfbMs);
   expect(Object.keys(events[0])).toEqual([
     "id",

@@ -1,5 +1,3 @@
-// ETag helpers feeding nsh-query (behavior row 9): the second load sends
-// If-None-Match, a 304 answers from the cache untouched, and Cache-Control parses.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 

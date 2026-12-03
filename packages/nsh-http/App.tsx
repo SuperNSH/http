@@ -194,7 +194,6 @@ function MiddlewareScreen() {
   const requestOrder = signal("none");
   const responseOrder = signal("");
   const rerouted = signal("pending");
-  // Requests flow first to last (track wraps rewrite); responses flow back last to first.
   const track: Middleware = async (request, next) => {
     request.headers["x-order"] = `${request.headers["x-order"] ?? ""}1`;
     const response = await next(request);
@@ -231,8 +230,6 @@ function AuthScreen() {
   const errors = signal(0);
   const provider: TokenProvider = {
     token: () => current,
-    // A refresh takes real time (here, manual-clock time), so the concurrent 401s
-    // genuinely overlap it and can share its flight.
     refresh: () =>
       new Promise((resolve) => {
         setTimeout(() => {
@@ -369,9 +366,6 @@ function ObserveScreen() {
 }
 
 function LiveScreen() {
-  // The headless runtime has no native filesystem, so tools/echo-server/.runtime.json
-  // cannot be read; the screen discovers the port live against the documented pinned
-  // default, and a failed probe must be loud, never a silent drop of live coverage.
   const PORTS = [8123];
   const port = signal<number | null | undefined>(undefined);
   const ok = signal("pending");
@@ -387,7 +381,6 @@ function LiveScreen() {
           return;
         }
       } catch {
-        // Nothing answered there; try the next candidate.
       }
     }
     console.log(`SKIP (live): no echo server on 127.0.0.1:${PORTS[0]} (candidates: ${PORTS.join(", ")})`);

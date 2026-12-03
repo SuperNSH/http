@@ -1,8 +1,3 @@
-//! `HttpClient` and its builder: base URL, typed JSON decode, query encoding,
-//! path params, per-client and per-call timeouts composed with the caller's
-//! cancellation, retries, ordered middleware, the auth seam and the observer
-//! emit points (behavior rows 1-2, 4, 7, 10).
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,17 +16,10 @@ use crate::middleware::{BoxFuture, Middleware, Request, Response, chain};
 use crate::monitor::{NetworkEvent, Observer};
 use crate::retry::{RetryPolicy, parse_retry_after};
 
-/// The HTTP call behind every client request: NSH's own `fetch` by default
-/// (docs/decision.md), or a [`crate::MockTransport`] in tests. The 0.6.0
-/// transport resolves once, with the whole response.
 pub trait Transport: Send + Sync + 'static {
-    /// Sends the request; `Err` carries the engine's or the mock's failure
-    /// message, which [`Error::classify`] sorts into the taxonomy.
     fn fetch(&self, request: HttpRequest) -> BoxFuture<Result<HttpResponse, String>>;
 }
 
-/// The default transport: [`nsh_core::prelude::fetch`], under the engine's
-/// network stack and the app's `capabilities.network`.
 pub struct NshTransport;
 
 impl Transport for NshTransport {
@@ -40,57 +28,44 @@ impl Transport for NshTransport {
     }
 }
 
-/// Per-call settings: query, path params, extra headers, a timeout and retry
-/// override. Everything is optional; the client's defaults apply otherwise.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CallOptions {
-    /// Query parameters, percent-encoded into the URL in this order.
     pub query: Vec<(String, String)>,
-    /// `:name` substitutions in the path.
     pub params: Vec<(String, String)>,
-    /// Headers added to the client's (same name: the call's value wins).
     pub headers: Vec<(String, String)>,
-    /// This call's deadline in milliseconds, over the client's.
     pub timeout_ms: Option<u64>,
-    /// This call's retry policy, over the client's.
     pub retry: Option<RetryPolicy>,
 }
 
 impl CallOptions {
-    /// No query, no params, no extra headers, no overrides.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Adds a query parameter.
     #[must_use]
     pub fn query(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.query.push((name.into(), value.into()));
         self
     }
 
-    /// Substitutes `:name` in the path.
     #[must_use]
     pub fn param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.params.push((name.into(), value.into()));
         self
     }
 
-    /// Adds a header for this call only.
     #[must_use]
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.push((name.into(), value.into()));
         self
     }
 
-    /// Overrides the client's timeout for this call.
     #[must_use]
     pub fn timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = Some(timeout_ms);
         self
     }
 
-    /// Overrides the client's retry policy for this call.
     #[must_use]
     pub fn retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = Some(retry);
@@ -98,7 +73,6 @@ impl CallOptions {
     }
 }
 
-/// Ids the client stamps on its events; unique across clients in a process.
 static NEXT_EVENT_ID: AtomicU64 = AtomicU64::new(1);
 
 struct Inner {
@@ -110,16 +84,10 @@ struct Inner {
     observer: Option<Observer>,
     token: Option<Arc<dyn TokenProvider>>,
     transport: Arc<dyn Transport>,
-    /// The 401 refresh: first requester leads, the rest follow one result.
     refresh: SingleFlight,
-    /// Jitter state; advanced once per computed delay.
     noise: Mutex<u64>,
 }
 
-/// The nsh-http client: typed JSON calls over NSH's fetch, with timeouts,
-/// retries, middleware, token refresh and monitoring. Clone it freely; every
-/// clone shares the builder's settings. Methods are `async`: await them in a
-/// task (`nsh_core::prelude::spawn`), and cancel by dropping that task.
 #[derive(Clone)]
 pub struct HttpClient(Arc<Inner>);
 
@@ -130,8 +98,6 @@ impl Default for HttpClient {
 }
 
 impl HttpClient {
-    /// Configures a client: base URL, headers, timeout, retries, middleware,
-    /// observer, token provider and transport, then `build`.
     pub fn builder() -> HttpClientBuilder {
         HttpClientBuilder {
             base_url: String::new(),
@@ -145,12 +111,10 @@ impl HttpClient {
         }
     }
 
-    /// A `GET` of `path`, decoded into `T`.
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         self.get_with(path, &CallOptions::new()).await
     }
 
-    /// A `GET` of `path` with per-call settings, decoded into `T`.
     pub async fn get_with<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -159,7 +123,6 @@ impl HttpClient {
         self.decode(self.execute("GET", path, options).await?)
     }
 
-    /// A `POST` of `body` (JSON), decoding the response into `T`.
     pub async fn post<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -169,7 +132,6 @@ impl HttpClient {
             .await
     }
 
-    /// A `POST` of `body` (JSON) with per-call settings.
     pub async fn post_with<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -179,7 +141,6 @@ impl HttpClient {
         self.method_with_body("POST", path, body, options).await
     }
 
-    /// A `PUT` of `body` (JSON), decoding the response into `T`.
     pub async fn put<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -189,7 +150,6 @@ impl HttpClient {
             .await
     }
 
-    /// A `PUT` of `body` (JSON) with per-call settings.
     pub async fn put_with<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -199,7 +159,6 @@ impl HttpClient {
         self.method_with_body("PUT", path, body, options).await
     }
 
-    /// A `PATCH` of `body` (JSON), decoding the response into `T`.
     pub async fn patch<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -209,7 +168,6 @@ impl HttpClient {
             .await
     }
 
-    /// A `PATCH` of `body` (JSON) with per-call settings.
     pub async fn patch_with<B: Serialize, T: DeserializeOwned>(
         &self,
         path: &str,
@@ -219,12 +177,10 @@ impl HttpClient {
         self.method_with_body("PATCH", path, body, options).await
     }
 
-    /// A `DELETE` of `path`, decoding the response into `T`.
     pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         self.decode(self.execute("DELETE", path, &CallOptions::new()).await?)
     }
 
-    /// A `DELETE` of `path` with per-call settings.
     pub async fn delete_with<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -233,9 +189,6 @@ impl HttpClient {
         self.decode(self.execute("DELETE", path, options).await?)
     }
 
-    /// Sends one request through the whole pipeline — URL building, auth,
-    /// middleware, timeout, retries and one 401 replay — and gives the raw
-    /// response. A status outside 2xx is an [`Error::HttpStatus`].
     pub async fn execute(
         &self,
         method: &str,
@@ -262,10 +215,6 @@ impl HttpClient {
         self.decode(response)
     }
 
-    /// The pipeline's driver: an inner retry loop over attempts, then — when a
-    /// 401 answered and a provider is set — one replay with a refreshed token.
-    /// `replayed` is true only on that second pass, so a still-401 response
-    /// surfaces instead of refreshing forever.
     async fn run(
         &self,
         method: &str,
@@ -276,8 +225,6 @@ impl HttpClient {
         forced_token: Option<String>,
     ) -> Result<HttpResponse, Error> {
         let client = &self.0;
-        // Guarded before the transport: `fetch` acts on the engine's context,
-        // which only exists inside a component's task.
         if client.base_url.is_empty() && !is_absolute(path) {
             return Err(Error::Network {
                 message: "no base url is set on this client (HttpClient::builder().base_url(..))"
@@ -290,10 +237,6 @@ impl HttpClient {
             .await
     }
 
-    /// Sends one exact request through the whole pipeline — auth, middleware,
-    /// timeout, retries, observation — with no base URL joined: `request.url`
-    /// must be absolute. A streamed body is refused loudly, never silently
-    /// downgraded to an empty send (docs/decision.md, experiment 2).
     pub async fn send_request(&self, request: HttpRequest) -> Result<HttpResponse, Error> {
         let HttpRequest {
             method,
@@ -311,10 +254,6 @@ impl HttpClient {
             .await
     }
 
-    /// The pipeline's driver over an absolute URL: an inner retry loop over
-    /// attempts, then — when a 401 answered and a provider is set — one
-    /// replay with a refreshed token. `replayed` is true only on that second
-    /// pass, so a still-401 response surfaces instead of refreshing forever.
     async fn run_url(
         &self,
         method: &str,
@@ -324,8 +263,6 @@ impl HttpClient {
         replayed: bool,
         forced_token: Option<String>,
     ) -> Result<HttpResponse, Error> {
-        // Before any attempt: a caller mistake must not burn the retry
-        // budget (docs/decision.md, experiment 2).
         if body == HttpBody::Stream {
             return Err(stream_unsupported());
         }
@@ -344,7 +281,6 @@ impl HttpClient {
             .or(client.timeout);
         let mut attempts_done = 0_u32;
         loop {
-            // One send: attempt, classify, observe.
             let sent = self
                 .attempt(
                     method,
@@ -357,9 +293,6 @@ impl HttpClient {
                 .await;
             attempts_done += 1;
             let (outcome, sent_token) = sent;
-            // A status outside 2xx (and a 304, the conditional request's
-            // success) is an error the retry and replay logic reasons about;
-            // the rest is the answer.
             let outcome = outcome.and_then(|response| {
                 if (200..300).contains(&response.status) || response.status == 304 {
                     Ok(response)
@@ -395,8 +328,6 @@ impl HttpClient {
                         nsh_core::prelude::timer(Duration::from_millis(delay)).await;
                         continue;
                     }
-                    // Exactly one replay: a refreshed token, shared with every
-                    // other 401'd request through the single flight.
                     if let (
                         Error::HttpStatus { status: 401, .. },
                         true,
@@ -412,11 +343,6 @@ impl HttpClient {
                             Flight::Lead(guard) => {
                                 refresh_and_publish(guard, provider, expired).await
                             }
-                            // The lead may die before publishing (its task
-                            // cancelled mid-refresh); then the followers wake
-                            // abandoned and claim the flight again. Each
-                            // round moves one waiter into the lead's seat, so
-                            // this terminates without polling.
                             Flight::Follow => {
                                 await_refresh(&client.refresh, provider, expired).await
                             }
@@ -442,8 +368,6 @@ impl HttpClient {
         }
     }
 
-    /// One attempt: token, headers, middleware chain, transport raced against
-    /// the deadline, the event observed either way.
     async fn attempt(
         &self,
         method: &str,
@@ -472,8 +396,6 @@ impl HttpClient {
         for (name, value) in &options.headers {
             set_header(&mut headers, name, value);
         }
-        // The JSON stamp yields to a caller-set content-type (a multipart
-        // body must reach the wire as multipart).
         if body.as_ref().is_some_and(|b| !b.is_empty())
             && !headers
                 .iter()
@@ -507,9 +429,6 @@ impl HttpClient {
         (outcome, token)
     }
 
-    /// Decodes a 2xx response's JSON body into `T`. A 304 answers a
-    /// conditional call (`execute`), not a typed one: the caller's cache
-    /// still holds the value, so the typed error names the status.
     fn decode<T: DeserializeOwned>(&self, response: HttpResponse) -> Result<T, Error> {
         if response.status() == 304 {
             return Err(Error::HttpStatus {
@@ -525,8 +444,6 @@ impl HttpClient {
     }
 }
 
-/// Sends `request` through the middleware chain around the transport, raced
-/// against the deadline (`Err(())`: the deadline won).
 async fn send(
     middleware: &[Arc<dyn Middleware>],
     transport: Arc<dyn Transport>,
@@ -561,13 +478,10 @@ async fn send(
         },
     );
     let whole = chain(middleware, terminal);
-    // The middleware chain sees the request before it is an HttpRequest, so
-    // its changes (a rewritten URL, an extra header) reach the transport.
     let request = Request {
         method: request.method,
         url: request.url,
         headers: request.headers,
-        // Stream cannot appear here: run_url rejected it before any attempt.
         body: match request.body {
             HttpBody::Empty => Vec::new(),
             HttpBody::Bytes(bytes) => bytes,
@@ -577,9 +491,6 @@ async fn send(
     whole(request).await
 }
 
-/// A race between one future and the deadline, on the engine's clock: the
-/// client's timeouts are `timer` awaits, so a manual test clock moves them.
-/// Losing the race drops the fetch future, which is the cancellation.
 struct Timed<F> {
     fut: F,
     delay: Option<nsh_core::prelude::Delay>,
@@ -617,17 +528,12 @@ impl<F: Future + Unpin> Future for Timed<F> {
     }
 }
 
-/// The error a streamed request body gets (docs/decision.md, experiment 2:
-/// on 0.6.0 the Rust transport resolves once, with the whole response, and
-/// only the JS host drives a streamed send).
 fn stream_unsupported() -> Error {
     Error::Network {
         message: "the Rust transport cannot stream a request body on 0.6.0 (docs/decision.md, experiment 2): send bytes instead".to_owned(),
     }
 }
 
-/// Waits for the flight's outcome, claiming the lead's seat when the
-/// previous lead abandoned it.
 async fn await_refresh(
     flight: &SingleFlight,
     provider: &Arc<dyn TokenProvider>,
@@ -645,7 +551,6 @@ async fn await_refresh(
     }
 }
 
-/// The lead publishes the refresh's outcome, releasing its followers.
 async fn refresh_and_publish(
     guard: LeadGuard<'_>,
     provider: &Arc<dyn TokenProvider>,
@@ -656,14 +561,10 @@ async fn refresh_and_publish(
     result
 }
 
-/// Percent-encodes a query value: unreserved characters stay, everything
-/// else goes byte by byte (`%XX`, UTF-8).
 fn encode_query(value: &str) -> String {
     encode(value, false)
 }
 
-/// Percent-encodes a path-param value; `/` survives so a param can carry a
-/// path segment.
 fn encode_param(value: &str) -> String {
     encode(value, true)
 }
@@ -683,8 +584,6 @@ fn encode(value: &str, allow_slash: bool) -> String {
     out
 }
 
-/// The absolute URL of a call: `:params` substituted, the base joined, the
-/// query appended in order.
 fn build_url(
     base: &str,
     path: &str,
@@ -714,7 +613,6 @@ fn build_url(
     url
 }
 
-/// A `scheme://` URL: it passes through without the base URL, as in the TS client.
 fn is_absolute(path: &str) -> bool {
     path.split_once("://").is_some_and(|(scheme, _)| {
         scheme
@@ -727,7 +625,6 @@ fn is_absolute(path: &str) -> bool {
     })
 }
 
-/// Replaces the first header named `name` (case-insensitively) or appends it.
 fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
     if let Some(existing) = headers
         .iter_mut()
@@ -739,7 +636,6 @@ fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
     }
 }
 
-/// `Retry-After` of a retryable status error, against the app's wall clock.
 fn retry_after_of(error: &Error) -> Option<Duration> {
     let value = error
         .status_headers()
@@ -749,9 +645,6 @@ fn retry_after_of(error: &Error) -> Option<Duration> {
     parse_retry_after(&value, nsh_core::time::unix_ms())
 }
 
-/// The event one attempt emits, honest by construction: `ttfb_ms` is `None`
-/// on the Rust side (docs/decision.md: the transport resolves once, at end of
-/// body), bytes come from what the client built and what came back.
 fn network_event(
     id: &str,
     request: &HttpRequest,
@@ -788,7 +681,6 @@ fn network_event(
     }
 }
 
-/// What the client would put on the wire (the 0.6.0 Rust path never streams).
 fn request_bytes_of(request: &HttpRequest) -> usize {
     match &request.body {
         HttpBody::Empty | HttpBody::Stream => 0,
@@ -796,10 +688,6 @@ fn request_bytes_of(request: &HttpRequest) -> usize {
     }
 }
 
-/// Builds an [`HttpClient`]. Every field defaults: no base URL (calls fail
-/// with a network error naming it), no headers, no timeout, the default
-/// retry policy, no middleware, no observer, no token provider, and
-/// [`NshTransport`].
 pub struct HttpClientBuilder {
     base_url: String,
     headers: Vec<(String, String)>,
@@ -812,14 +700,12 @@ pub struct HttpClientBuilder {
 }
 
 impl HttpClientBuilder {
-    /// Every call's URL is `base_url` + the call's path; an absolute `scheme://` path ignores it.
     #[must_use]
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self
     }
 
-    /// A default header; a later call with the same name replaces the earlier.
     #[must_use]
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         let (name, value) = (name.into(), value.into());
@@ -827,57 +713,48 @@ impl HttpClientBuilder {
         self
     }
 
-    /// Every call's deadline in milliseconds, unless a call overrides it.
     #[must_use]
     pub fn timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = Some(timeout_ms);
         self
     }
 
-    /// No deadline unless a call sets one.
     #[must_use]
     pub fn without_timeout(mut self) -> Self {
         self.timeout_ms = None;
         self
     }
 
-    /// The retry policy (the default retries idempotent methods twice).
     #[must_use]
     pub fn retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
         self
     }
 
-    /// Adds one middleware. Installation order is run order: first installed
-    /// sees the request first and the response last.
     #[must_use]
     pub fn middleware(mut self, middleware: Arc<dyn Middleware>) -> Self {
         self.middleware.push(middleware);
         self
     }
 
-    /// Observes every finished attempt (a retry is its own attempt).
     #[must_use]
     pub fn observe(mut self, observer: Observer) -> Self {
         self.observer = Some(observer);
         self
     }
 
-    /// The bearer token provider with single-flight 401 refresh.
     #[must_use]
     pub fn token_provider(mut self, token: Arc<dyn TokenProvider>) -> Self {
         self.token = Some(token);
         self
     }
 
-    /// The transport behind the client; a mock for tests, else NSH's fetch.
     #[must_use]
     pub fn transport(mut self, transport: Arc<dyn Transport>) -> Self {
         self.transport = transport;
         self
     }
 
-    /// Makes the client.
     #[must_use]
     pub fn build(self) -> HttpClient {
         HttpClient(Arc::new(Inner {

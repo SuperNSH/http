@@ -1,7 +1,3 @@
-// Multipart upload and upload progress with its honest limit (behavior row 13): the
-// FormData path goes through the stub network and the route sees what the platform
-// actually encoded; the exact-bytes path proves encodeMultipart byte for byte; progress
-// carries real numbers only where we build the body, null where the runtime hides it.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -31,7 +27,6 @@ test("multipart via FormData is encoded by the platform and seen by the route", 
   expect(bodyText).not.toBeNull();
   expect(bodyText).toContain("Content-Disposition");
   expect(bodyText).toContain("milk");
-  // The runtime exposes no size for a FormData body, so progress stays honest: null.
   expect(app.shows("text:up-encoded null null")).toBeTruthy();
   expect(app.shows("text:up-sent null null")).toBeTruthy();
 });

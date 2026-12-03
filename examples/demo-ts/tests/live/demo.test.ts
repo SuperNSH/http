@@ -1,11 +1,3 @@
-// LIVE: these tests run the demo app against the real echo server
-// (tools/echo-server: pinned default 127.0.0.1:8123, fallback window
-// 8123..8132 — see the repository README) with network: "live". NSH's stubs
-// cannot prove real timings or the refresh flow against a real 401. The app
-// probes the window over 127.0.0.1 (then 10.0.2.2, the Android emulator's
-// host loopback); when nothing answers, the test prints a loud SKIP and
-// asserts nothing. (The wire-level abort proof is tests/live/abort.test.ts,
-// which needs a real target.)
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -16,8 +8,6 @@ async function show(): Promise<App | null> {
   try {
     await app.waitFor("text:/^base /", { timeout: 8000 });
   } catch {
-    // Nothing ever rendered: on the web test target this is the 0.4.0
-    // missing-'lifecycle'-export limitation (docs/upstream-issues.md).
     console.log(`SKIP (live): the page never rendered the app — on the web test target this is the
   0.4.0 missing-'lifecycle'-export limitation (docs/upstream-issues.md)`);
     return null;

@@ -1,9 +1,3 @@
-/** The HTTP client (behavior rows 1-2, 4-7, 10 of `docs/behavior.md`): typed request
- * methods over the platform fetch per `docs/decision.md`, timeouts composed with the
- * caller's cancellation, retries, middleware, single-flight token refresh, and one
- * frozen `NetworkEvent` per attempt. Redaction of recorded URLs and headers happens
- * one layer up, in the monitor. */
-
 import type { TokenProvider } from "./auth";
 import { errorFromRejection, HttpError } from "./errors";
 import type { Transport } from "./mock";
@@ -13,58 +7,36 @@ import { retryAfterMs, retryDelayMs, type RetryPolicy } from "./retry";
 
 const textEncoder = new TextEncoder();
 const IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"]);
-// Event ids are one monotonic counter per process, shared by every client of this
-// module: unique for the app's lifetime, never scoped or reset per client.
 let nextEventId = 1;
 
 export interface ClientOptions {
-  /** Every request joins this; a request whose path is already an absolute URL ignores it. A mock-only client needs none. */
   baseUrl?: string;
-  /** Sent with every request; a call's headers win per name. */
   headers?: Record<string, string>;
-  /** The attempt timeout for calls that bring no `timeoutMs` of their own. None by default. */
   timeoutMs?: number;
-  /** Nothing retries unless given a policy, and then only idempotent methods, and never once a request body stream has started. */
   retry?: RetryPolicy;
-  /** Wraps the transport, first entry outermost. */
   middleware?: Middleware[];
-  /** Attaches `Authorization: Bearer ..` and refreshes once on a 401. */
   tokenProvider?: TokenProvider;
-  /** Called with the frozen `NetworkEvent` once per attempt, after it ends. Event `id`s
-   * come from one monotonic counter per process — unique for the app's lifetime across
-   * every client, not per client (`nsh-firebase` keys on it). `durationMs` runs to the
-   * end of the decoded body, except on `send`, where the body is handed to the caller
-   * as a stream and the event is measured to that handoff. */
   observe?: Observer;
-  /** Replaces the platform fetch for this client's requests (see `mockTransport`); the app's fetch itself keeps hitting NSH's stubs. */
   transport?: Transport;
 }
 
-/** One query value; `null` and `undefined` drop the pair, an array repeats the key. */
 export type QueryParamValue = string | number | boolean | null | undefined | (string | number | boolean)[];
 
 export type QueryParams = Record<string, QueryParamValue>;
 
 export interface RequestOptions {
   query?: QueryParams;
-  /** Substituted into `{name}` holes in the path, URL-encoded. */
   path?: Record<string, string | number>;
   headers?: Record<string, string>;
-  /** Overrides the client's timeout for this call; `null` or 0: no timeout. */
   timeoutMs?: number | null;
-  /** The caller's cancellation, composed with the timeout. */
   signal?: AbortSignal;
-  /** Sent as the body; ignored when `json` is set. */
   body?: BodyInit | null;
-  /** Encoded as JSON with a `content-type: application/json`. */
   json?: unknown;
-  /** Overrides the client's retry policy for this call (`noRetries`: none). */
   retry?: RetryPolicy;
 }
 
 export interface SendOptions {
   signal?: AbortSignal;
-  /** `null` or 0: no timeout. */
   timeoutMs?: number | null;
   retry?: RetryPolicy;
 }
@@ -78,7 +50,6 @@ export class HttpClient {
   private readonly tokenProvider: TokenProvider | undefined;
   private readonly observe: Observer | undefined;
   private readonly composed: (request: HttpRequest) => Promise<Response>;
-  /** The single-flight refresh: null once it settles, so a later 401 refreshes again. */
   private refreshing: Promise<string | null> | null = null;
 
   constructor(options: ClientOptions) {
@@ -91,8 +62,6 @@ export class HttpClient {
     this.composed = composeMiddleware(options.middleware ?? [], options.transport ?? fetchTransport);
   }
 
-  /** Joins `path` to the base URL (an absolute `path` passes through), substitutes
-   * `{name}` params and encodes `query`. */
   url(path: string, options?: Pick<RequestOptions, "query" | "path">): string {
     let expanded = path;
     const params = options?.path;
@@ -109,36 +78,26 @@ export class HttpClient {
     return query === "" ? joined : `${joined}${joined.includes("?") ? "&" : "?"}${query}`;
   }
 
-  /** `GET` with the response decoded as JSON (`undefined` for a 204 or empty body). */
   get<T>(path: string, options?: RequestOptions): Promise<T> {
     return this.decode<T>(this.request("GET", path, options), options);
   }
 
-  /** `POST` with the response decoded as JSON. Never retried: the default only promises idempotent retries, and a POST is not one. */
   post<T>(path: string, options?: RequestOptions): Promise<T> {
     return this.decode<T>(this.request("POST", path, options), options);
   }
 
-  /** `PUT` with the response decoded as JSON. */
   put<T>(path: string, options?: RequestOptions): Promise<T> {
     return this.decode<T>(this.request("PUT", path, options), options);
   }
 
-  /** `PATCH` with the response decoded as JSON; not retried, as an unsafe method. */
   patch<T>(path: string, options?: RequestOptions): Promise<T> {
     return this.decode<T>(this.request("PATCH", path, options), options);
   }
 
-  /** `DELETE` with the response decoded as JSON. */
   delete<T>(path: string, options?: RequestOptions): Promise<T> {
     return this.decode<T>(this.request("DELETE", path, options), options);
   }
 
-  /** The request itself, the platform `Response` handed over as it arrived — for
-   * conditional requests, streams and anything the typed methods do not cover. Its
-   * event's `durationMs` is measured to the handoff when the body is handed to the
-   * caller as a stream — end of body is never observable there — and `ttfbMs` equals
-   * it. */
   send(
     request: { method: string; url: string; headers?: Record<string, string>; body?: BodyInit | null },
     options: SendOptions = {},
@@ -172,9 +131,6 @@ export class HttpClient {
     });
   }
 
-  /** One logical call: attempts under the retry policy, a 401 refresh replayed once,
-   * every attempt observed. `stream`: hand the response over unread (its event ends
-   * at the head); otherwise read the body so `durationMs` ends at the end of it. */
   private async execute(
     request: HttpRequest,
     call: SendOptions,
@@ -217,7 +173,6 @@ export class HttpClient {
       }
       const ttfbMs = Math.round(performance.now() - started);
       if (response.status === 401 && this.tokenProvider !== undefined && !refreshed && replayable) {
-        // Concurrent 401s share the refresh promise; the replay is a fresh attempt.
         refreshed = true;
         await this.refreshToken();
         await response.text();
@@ -228,8 +183,6 @@ export class HttpClient {
         ? Math.max(retryDelayMs(policy, attempt), retryAfterMs(response.headers.get("retry-after"), Date.now()) ?? 0)
         : 0;
       if (stream) {
-        // The body belongs to the caller now, so the event's durationMs is measured to
-        // the handoff (ttfbMs) — end of body is never observable on a handed-off stream.
         this.emit(attemptRequest, startedAtMs, requestBytes, {
           status: response.status,
           ttfbMs,
@@ -279,8 +232,6 @@ export class HttpClient {
     }
   }
 
-  /** The caller's own abort is a cancel even when it races the timeout; a
-   * `TimeoutError` reaching here is the client's own composed signal. */
   private classify(cause: unknown, caller: AbortSignal | undefined): HttpError {
     const message = (cause as { message?: string } | null | undefined)?.message ?? String(cause);
     if (caller?.aborted) return new HttpError("cancelled", `cancelled: ${message}`);
@@ -315,7 +266,6 @@ export class HttpClient {
       host = url.hostname;
       path = `${url.pathname}${url.search}`;
     } catch {
-      // Keep the whole URL as the path; a malformed URL is the caller's to see.
     }
     this.observe({
       id: `${nextEventId}`,
@@ -336,8 +286,6 @@ export class HttpClient {
   }
 }
 
-/** The default transport: the platform fetch, with `duplex: "half"` so a streamed
- * request body is sent as it is read. */
 const fetchTransport: Transport = (request) => {
   const init: RequestInit = {
     method: request.method,
@@ -349,12 +297,10 @@ const fetchTransport: Transport = (request) => {
   return fetch(request.url, init);
 };
 
-/** Builds a client; the one constructor apps use. */
 export function createClient(options: ClientOptions): HttpClient {
   return new HttpClient(options);
 }
 
-/** The caller's signal and the attempt timeout, composed into one signal. */
 function composeSignal(caller: AbortSignal | undefined, timeoutMs: number | undefined | null): AbortSignal | undefined {
   const signals: AbortSignal[] = [];
   if (caller !== undefined) signals.push(caller);
@@ -377,7 +323,6 @@ function requestBytesOf(body: BodyInit | null | undefined): number | null {
   if (typeof body === "string") return byteLengthOf(body);
   if (body instanceof ArrayBuffer) return body.byteLength;
   if (ArrayBuffer.isView(body)) return body.byteLength;
-  // FormData, blobs and streams are the streaming-and-uploads area's honest limits.
   return null;
 }
 

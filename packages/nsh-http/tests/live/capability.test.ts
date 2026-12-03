@@ -1,10 +1,3 @@
-// LIVE: proves behavior row 16 against the real echo server, which NSH's stubs cannot
-// express — a request outside capabilities.network must surface through the client as
-// refused, directly and on a redirect hop. The headless runtime has no native
-// filesystem, so the port cannot be read from tools/echo-server/.runtime.json; the
-// app's Live screen probes the documented pinned default (8123) live and shows
-// "live-port none (candidates: 8123)" when nothing answers. Then this test prints a
-// loud SKIP naming the candidates and asserts nothing.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 

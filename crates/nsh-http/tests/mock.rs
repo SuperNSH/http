@@ -1,7 +1,3 @@
-//! Behavior row 8: the mock adapter transport — it answers at the client's
-//! transport seam, beside (not instead of) NSH's own stubs, which this file
-//! also drives in the same app.
-
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,8 +15,6 @@ struct Mocks {
 
 static MOCK: OnceLock<Fixture<Mocks>> = OnceLock::new();
 
-/// A mock transport whose counter lives in the fixture, plus the stub-driven
-/// client the same app also uses.
 fn mock_rig() -> common::Rig {
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
@@ -34,7 +28,6 @@ fn mock_rig() -> common::Rig {
     });
     Fixture::start(
         &MOCK,
-        // The stub still answers its own route: both transports in one app.
         vec![route(
             &format!("GET {TEST_BASE}/stubbed"),
             json(200, r#"{"name":"stubbed"}"#),
@@ -50,8 +43,6 @@ fn mock_rig() -> common::Rig {
     )
 }
 
-/// An `HttpResponse` from raw parts (`HttpResponse`'s fields are public but
-/// its `head` needs defaults).
 fn mock_json(status: u16, body: &str) -> nsh_core::prelude::HttpResponse {
     nsh_core::prelude::HttpResponse {
         head: nsh_core::platform::HttpHead {
@@ -90,8 +81,6 @@ fn MockApp() -> impl IntoElement {
                 matches!(unknown, Err(Error::Network { .. }))
             ))
         });
-        // A second client on the default transport: the same app talking to
-        // the engine's stub network beside the mock.
         let stub_client = HttpClient::builder()
             .base_url(TEST_BASE)
             .retry(RetryPolicy::off())
@@ -117,7 +106,6 @@ fn the_mock_answers_the_client_while_the_stub_answers_the_engine() {
     rig.app.wait_for("text:done").unwrap();
     assert!(common::shows_containing(&rig.app, "mocked mocked"));
     assert!(common::shows_containing(&rig.app, "unknown true"));
-    // The same URL went through the client's mock, so the stub never saw it.
     assert!(common::shows_containing(&rig.app, "stubbed stubbed"));
     let fixture = MOCK.get().expect("fixture");
     assert_eq!(

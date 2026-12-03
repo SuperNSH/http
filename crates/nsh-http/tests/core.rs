@@ -1,6 +1,3 @@
-//! Behavior rows 1-2: client construction and the typed methods with query
-//! encoding and path params, on stub routes and a manual clock.
-
 mod common;
 
 use std::sync::OnceLock;
@@ -144,8 +141,6 @@ fn typed_methods_decode_query_and_path_params() {
     assert!(common::shows_containing(&rig.app, "patch PATCH"));
 
     let requests = rig.network.requests();
-    // The client's default header reached the transport, and each call hit
-    // the exact URL (query percent-encoded, path param substituted).
     let get = &requests[0];
     assert_eq!(get.url, format!("{TEST_BASE}/user"));
     assert!(
@@ -159,7 +154,6 @@ fn typed_methods_decode_query_and_path_params() {
         format!("{TEST_BASE}/search?q=hello%20world&lang=ru")
     );
 
-    // The JSON body and its content-type went out with the POST.
     let post = &requests[3];
     assert_eq!(post.method, "POST");
     assert_eq!(
@@ -199,8 +193,6 @@ fn NoBaseApp() -> impl IntoElement {
     scenario.view()
 }
 
-// --- send_request: caller headers reach the wire, content-type survives -------
-
 struct SeamFixture;
 
 static SEAM: OnceLock<Fixture<SeamFixture>> = OnceLock::new();
@@ -228,8 +220,6 @@ fn SeamApp() -> impl IntoElement {
         .client
         .clone();
     spawn(async move {
-        // A caller-set content-type (multipart) and an extra header travel
-        // with an exact request.
         let multipart = HttpRequest {
             method: "POST".to_owned(),
             url: format!("{TEST_BASE}/seam/multipart"),
@@ -249,7 +239,6 @@ fn SeamApp() -> impl IntoElement {
             .lines
             .update(|all| all.push(format!("multipart {sent}")));
 
-        // A JSON body without a content-type still gets the stamp.
         let json = HttpRequest {
             method: "POST".to_owned(),
             url: format!("{TEST_BASE}/seam/json"),
@@ -278,7 +267,6 @@ fn send_request_carries_caller_headers_and_preserves_a_content_type() {
     assert_eq!(sent.len(), 2);
     let (multipart, json) = (&sent[0], &sent[1]);
 
-    // The caller's headers reached the wire verbatim, content-type included.
     assert!(
         multipart
             .headers
@@ -296,7 +284,6 @@ fn send_request_carries_caller_headers_and_preserves_a_content_type() {
         multipart.headers
     );
 
-    // A JSON body with no content-type still gets the stamp.
     assert!(
         json.headers
             .iter()

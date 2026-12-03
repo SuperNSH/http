@@ -1,7 +1,3 @@
-//! Behavior row 9: ETag and Cache-Control helpers feeding nsh-query —
-//! conditional requests with If-None-Match and 304 handling, plus the
-//! max-age arithmetic a query cache reads.
-
 mod common;
 
 use std::sync::{Arc, OnceLock};
@@ -18,7 +14,6 @@ struct Nothing;
 
 static ETAG: OnceLock<Fixture<Nothing>> = OnceLock::new();
 
-/// `/etag`: `v1` until the request carries `If-None-Match: "v1"`, then 304.
 fn etag_rig() -> common::Rig {
     let handler: StubHandler = Arc::new(|request: HttpRequest, reply: StubReply| {
         let conditional = request
@@ -54,7 +49,6 @@ fn EtagApp() -> impl IntoElement {
         .client
         .clone();
     spawn(async move {
-        // First call: a full response; the query layer stores its ETag.
         let mut conditional = ConditionalGet::new();
         let first = client.execute("GET", "/etag", &CallOptions::new()).await;
         let mut stored = String::new();
@@ -68,8 +62,6 @@ fn EtagApp() -> impl IntoElement {
             .lines
             .update(|all| all.push(format!("first {stored}")));
 
-        // Second call: conditional; the server answers 304, the cache keeps
-        // the value it already has.
         let options = CallOptions::new().header("if-none-match", &stored);
         let second = client.execute("GET", "/etag", &options).await;
         match second {
@@ -102,7 +94,6 @@ fn a_conditional_request_gets_a_304_and_the_helper_sees_it() {
         "second 304=true empty=true"
     ));
 
-    // The conditional header actually went out.
     let sent = rig.network.requests();
     assert_eq!(sent.len(), 2);
     assert!(
@@ -134,7 +125,6 @@ fn apply_to_stamps_the_stored_etag_and_304_recognition() {
             .iter()
             .any(|(n, v)| n.eq_ignore_ascii_case("if-none-match") && v == "\"abc\"")
     );
-    // Applying twice replaces, never duplicates.
     conditional.apply_to(&mut request);
     assert_eq!(
         request
@@ -145,17 +135,14 @@ fn apply_to_stamps_the_stored_etag_and_304_recognition() {
         1
     );
 
-    // Nothing stored: nothing stamped.
     let empty = ConditionalGet::new();
     let mut bare = HttpRequest::get(format!("{TEST_BASE}/etag"));
     empty.apply_to(&mut bare);
     assert!(bare.headers.is_empty());
 
-    // A 304 against a stored ETag is recognized; a 200 is not.
     let not_modified = common::as_http(&json(304, ""));
     assert!(conditional.was_not_modified(&not_modified));
     assert!(!conditional.was_not_modified(&response));
-    // A response without an ETag leaves the stored one alone.
     conditional.observe(&common::as_http(&json(200, "{}")));
     assert_eq!(conditional.etag(), Some("\"abc\""));
 }

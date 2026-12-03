@@ -13,10 +13,6 @@ function Row(props: { id: string; label: string; onPress?: () => void }) {
 }
 
 function LiveScreen() {
-  // The headless runtime has no native filesystem and inherits no environment, so the
-  // port cannot be read from tools/echo-server/.runtime.json; the screen probes the
-  // documented pinned default live and a failed probe must be loud, never a silent
-  // drop of live coverage.
   const port = signal<number | null | undefined>(undefined);
   const count = signal(0);
   const opens = signal(0);
@@ -38,7 +34,6 @@ function LiveScreen() {
           return;
         }
       } catch {
-        // Nothing answered there; try the next candidate.
       }
     }
     console.log(`SKIP (live): no echo server on 127.0.0.1:${PORTS[0]} (candidates: ${PORTS.join(", ")})`);
@@ -69,9 +64,6 @@ function LiveScreen() {
     }
   };
   const replay = (): void => {
-    // The server closes the stream after `count` events; every reconnect replays from
-    // the id the client last saw. The first id after a reconnect therefore proves the
-    // Last-Event-ID header: without it the server would restart from 1, not 3.
     replayConnection = connectEventSource(clientOf(), "/sse?count=3&delay=5", replayNote, {
       onOpen: () => {
         replayOpens.update((n) => n + 1);

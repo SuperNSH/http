@@ -1,5 +1,3 @@
-// The auth seam (behavior row 7): ten parallel requests with an expired token cause
-// exactly one refresh, and all ten replay and succeed.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -18,7 +16,6 @@ test("ten parallel 401s share one refresh and all replay with the fresh token", 
   await app.waitFor("text:done 10");
   expect(app.shows("text:refreshes 1")).toBe(true);
   expect(app.shows("text:errors 0")).toBe(true);
-  // Ten refused attempts plus ten replays; the refresh itself is provider-local.
   expect(app.requests().length).toBe(20);
 });
 

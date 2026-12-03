@@ -1,6 +1,3 @@
-//! Behavior row 5: retries with backoff and jitter on the manual clock,
-//! Retry-After in seconds and HTTP-date, idempotent methods only, POST never.
-
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,14 +12,10 @@ use nsh_testing::{StubHandler, StubReply, StubRoute};
 
 use common::{Fixture, ORIGIN_MS, TEST_BASE, json, json_with_headers, route};
 
-// --- pipeline behavior --------------------------------------------------------
-
 struct Flaky;
 
 static FLAKY: OnceLock<Fixture<Flaky>> = OnceLock::new();
 
-/// Two 503s with `Retry-After: 1`, then success: three attempts, waits of
-/// exactly 1000 ms each (Retry-After, no jitter).
 fn flaky_rig() -> common::Rig {
     let hits = Arc::new(AtomicUsize::new(0));
     let counter = hits.clone();
@@ -81,8 +74,6 @@ fn retries_honor_retry_after_seconds_and_then_succeed() {
 
     let events = rig.events.lock().unwrap();
     assert_eq!(events.len(), 3, "two retries after two 503s");
-    // Retry-After: 1 is honored: each retry starts at least a second after
-    // the attempt before it (the clock moves in frames, so waits quantize).
     let wait_1 = events[1].started_at_ms - events[0].started_at_ms;
     let wait_2 = events[2].started_at_ms - events[1].started_at_ms;
     assert!(wait_1 >= 1_000, "first retry waits Retry-After: {wait_1}");
@@ -93,7 +84,6 @@ static DATED: OnceLock<Fixture<()>> = OnceLock::new();
 
 fn dated_rig() -> common::Rig {
     let handler: StubHandler = Arc::new(|_request: HttpRequest, reply: StubReply| {
-        // Retry-After as an HTTP-date two seconds after the manual clock's origin.
         let at = format_http_date(ORIGIN_MS as f64 + 2_000.0);
         reply.send(json_with_headers(
             503,
@@ -123,8 +113,6 @@ fn DatedApp() -> impl IntoElement {
     let done = scenario.done;
     let client = DATED.get().expect("fixture").client.clone();
     spawn(async move {
-        // Both attempts answer 503 with the same future date: the retry waits
-        // until then, then gives up with the status error.
         let outcome = client.get::<serde_json::Value>("/dated").await;
         scenario.lines.update(|all| {
             all.push(format!(
@@ -144,14 +132,9 @@ fn retries_honor_retry_after_as_an_http_date() {
     assert!(common::shows_containing(&rig.app, "dated true"));
 
     let events = rig.events.lock().unwrap();
-    // The date is two seconds out: each retry waits until then, and the
-    // policy (2 retries) bounds the attempts at three.
     assert_eq!(events.len(), 3, "first try + 2 date-spaced retries");
     let wait_1 = events[1].started_at_ms - events[0].started_at_ms;
     let wait_2 = events[2].started_at_ms - events[1].started_at_ms;
-    // The date is absolute: the first wait eats most of it and the retries
-    // converge ON the named time (a frame or two of slop), never on the
-    // 10 ms backoff.
     assert!(
         wait_1 >= 1_500,
         "the HTTP-date names the first retry: {wait_1}"
@@ -168,8 +151,6 @@ fn retries_honor_retry_after_as_an_http_date() {
 
 static POSTS: OnceLock<Fixture<()>> = OnceLock::new();
 
-/// A POST answered 503 with Retry-After: 1: retried methods that may change
-/// state never go again by default.
 fn posts_rig() -> common::Rig {
     let handler: StubHandler = Arc::new(|_request: HttpRequest, reply: StubReply| {
         reply.send(json_with_headers(503, "{}", &[("retry-after", "1")]));
@@ -180,7 +161,6 @@ fn posts_rig() -> common::Rig {
             format!("POST {TEST_BASE}/charge"),
             StubRoute::Handler(handler),
         )],
-        // Retries enabled: the method alone must stop them.
         |builder| {
             builder
                 .retry(RetryPolicy::new(3).with_base_delay_ms(10).with_jitter(0.0))
@@ -221,8 +201,6 @@ fn a_post_never_retries_by_default() {
 
 static OFFLINE: OnceLock<Fixture<()>> = OnceLock::new();
 
-/// A GET against a dead transport retries on backoff (10 ms base, no jitter)
-/// until the policy runs out: three sends, then the network error stands.
 fn offline_rig() -> common::Rig {
     Fixture::start(
         &OFFLINE,
@@ -272,8 +250,6 @@ fn a_get_retries_on_backoff_until_the_policy_runs_out() {
     assert!(wait_2 > wait_1, "the backoff grows");
 }
 
-// --- policy math (no engine involved) -----------------------------------------
-
 #[test]
 fn the_policy_only_retries_idempotent_methods_by_default_and_never_a_started_stream() {
     let policy = RetryPolicy::new(2);
@@ -298,7 +274,6 @@ fn the_policy_only_retries_idempotent_methods_by_default_and_never_a_started_str
             .should_retry("POST", &network, false, 1),
         "an explicit all-methods policy may retry a POST"
     );
-    // Refusals and decode failures are final even for a GET.
     assert!(!policy.should_retry(
         "GET",
         &Error::RefusedByCapability {
@@ -331,7 +306,6 @@ fn backoff_grows_and_jitter_stays_inside_the_policy() {
     assert_eq!(exact.delay_ms(4, None, &mut noise), 800);
     assert_eq!(exact.delay_ms(5, None, &mut noise), 1_000, "capped at max");
 
-    // Jitter of ±50% keeps every sampled delay within half of the backoff.
     let jittery = RetryPolicy::new(3)
         .with_base_delay_ms(100)
         .with_max_delay_ms(1_000)
@@ -356,7 +330,6 @@ fn retry_after_parses_seconds_and_http_dates() {
         nsh_http::parse_retry_after("120", ORIGIN_MS as f64),
         Some(Duration::from_secs(120))
     );
-    // A date in the past waits nothing.
     let past = format_http_date(ORIGIN_MS as f64 - 60_000.0);
     assert_eq!(
         nsh_http::parse_retry_after(&past, ORIGIN_MS as f64),

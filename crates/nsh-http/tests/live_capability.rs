@@ -1,14 +1,3 @@
-//! LIVE: these tests run against the real echo server (`tools/echo-server`,
-//! port from its `.runtime.json`) over `UreqNetwork`, not the stubs.
-//!
-//! The root declares `capabilities.network` for `127.0.0.1` only
-//! (`Root::capabilities_json`, what nsh's generated code does from
-//! `nsh.json`); since 0.5 the engine checks a Rust root's requests against
-//! it, so an undeclared host and an undeclared redirect hop are refused
-//! through the client as `Error::RefusedByCapability`.
-//! Run with `cargo test -- --ignored` while the echo server is up; they fail
-//! loudly when the port file is missing.
-
 mod common;
 
 use std::path::Path;
@@ -20,7 +9,6 @@ use nsh_http::{CallOptions, Error};
 
 use common::Fixture;
 
-/// The echo server's port, read fresh: no file, no test.
 fn echo_port() -> u16 {
     let path = Path::new("../../tools/echo-server/.runtime.json");
     let raw = std::fs::read_to_string(path).unwrap_or_else(|error| {
@@ -57,7 +45,6 @@ fn live_rig() -> common::Rig {
     )
 }
 
-/// One line per outcome: `<label> refused`, `<label> status=N` or `<label> err ...`.
 fn record<T: std::fmt::Debug>(lines: Signal<Vec<String>>, label: &str, outcome: &Result<T, Error>) {
     lines.update(|all| match outcome {
         Ok(response) => all.push(format!("{label} ok {response:?}")),
@@ -109,8 +96,6 @@ fn LiveApp() -> impl IntoElement {
 #[ignore = "LIVE: needs the echo server up (cargo test -- --ignored)"]
 fn the_pipeline_reaches_the_real_echo_server_and_decodes() {
     let mut rig = live_rig();
-    // Real network latency: the app runs on the system clock, so wait_for
-    // waits in real time.
     rig.app.wait_for("text:done").unwrap();
     assert!(common::shows_containing(&rig.app, "fast fast"));
 }

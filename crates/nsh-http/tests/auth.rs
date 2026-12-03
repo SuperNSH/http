@@ -1,7 +1,3 @@
-//! Behavior row 7: the token provider with single-flight refresh on 401 —
-//! ten parallel requests with an expired token cause exactly one refresh and
-//! all ten succeed.
-
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,10 +11,6 @@ use nsh_testing::{StubHandler, StubReply, StubRoute};
 
 use common::{Fixture, TEST_BASE, json};
 
-/// The provider the fixture hands its client: it holds `expired` until a
-/// refresh lands, then `fresh` for every later call. The refresh takes 50 ms
-/// on the manual clock, so the other 401'd requests genuinely wait on one
-/// flight.
 struct Gate {
     current: Mutex<String>,
     refreshes: Arc<AtomicUsize>,
@@ -102,8 +94,6 @@ fn AuthApp() -> impl IntoElement {
         .expect("auth_rig() builds the fixture before the app mounts")
         .client
         .clone();
-    // Ten calls, each its own task: they run together on the engine, hit the
-    // same expired token, and share the one refresh.
     let pending = Arc::new(AtomicUsize::new(10));
     for n in 0..10_u32 {
         let client = client.clone();
@@ -150,9 +140,7 @@ fn ten_parallel_requests_share_one_refresh_and_all_replay() {
         10,
         "every call saw its own 401 before the refresh"
     );
-    // Ten 401s + ten replays.
     assert_eq!(rig.network.requests().len(), 20);
-    // The replays carried the fresh token.
     assert!(
         rig.network
             .requests()
@@ -162,8 +150,6 @@ fn ten_parallel_requests_share_one_refresh_and_all_replay() {
             >= 10
     );
 }
-
-// --- a refresh that fails -----------------------------------------------------
 
 static REFUSAL_REFRESHES: OnceLock<AtomicUsize> = OnceLock::new();
 
@@ -215,7 +201,6 @@ fn RefusingApp() -> impl IntoElement {
         .clone();
     spawn(async move {
         let outcome = client.get::<serde_json::Value>("/locked").await;
-        // A provider failure becomes a network error carrying its message.
         let failed = match outcome {
             Err(Error::Network { message }) => message.contains("refresh endpoint down"),
             _ => false,
@@ -245,15 +230,11 @@ fn a_failing_refresh_fails_the_request_without_looping() {
     );
 }
 
-// --- a lead that dies mid-refresh ---------------------------------------------
-
 struct RecoverHandle {
     refreshes: Arc<AtomicUsize>,
     unauthorized: Arc<AtomicUsize>,
 }
 
-/// The first refresh never resolves (its lead gets cancelled mid-flight);
-/// every later refresh lands after 50 ms on the manual clock.
 struct RecoveringGate {
     current: Arc<Mutex<String>>,
     refreshes: Arc<AtomicUsize>,
@@ -274,8 +255,6 @@ impl TokenProvider for RecoveringGate {
         let current = self.current.clone();
         Box::pin(async move {
             if refreshes.fetch_add(1, Ordering::SeqCst) == 0 {
-                // Parked forever: nobody publishes this flight; its lead is
-                // abandoned.
                 return std::future::pending::<Result<String, String>>().await;
             }
             nsh_core::prelude::timer(std::time::Duration::from_millis(50)).await;
@@ -342,16 +321,12 @@ fn RecoverApp() -> impl IntoElement {
         .client
         .clone();
     spawn(async move {
-        // The lead claims the flight, then parks in a refresh that never
-        // resolves.
         let lead_client = client.clone();
         let lead_lines = lines;
         let lead = spawn(async move {
             let _ = lead_client.get::<serde_json::Value>("/things").await;
             lead_lines.update(|all| all.push("lead-done".to_owned()));
         });
-        // A tick: the lead reaches its 401 and claims the flight before the
-        // follower starts.
         nsh_core::prelude::timer(std::time::Duration::from_millis(10)).await;
         let follower_client = client.clone();
         spawn(async move {
@@ -361,10 +336,7 @@ fn RecoverApp() -> impl IntoElement {
                 .is_ok();
             lines.update(|all| all.push(format!("follower {ok}")));
         });
-        // Another tick: the follower is parked on the lead's flight.
         nsh_core::prelude::timer(std::time::Duration::from_millis(10)).await;
-        // The lead's task dies mid-refresh. Its guard must release the
-        // follower, which claims the flight, refreshes for real, and replays.
         lead.cancel();
         nsh_core::prelude::timer(std::time::Duration::from_millis(500)).await;
         lines.update(|all| all.push("recovered".to_owned()));
@@ -397,6 +369,5 @@ fn a_dropped_lead_releases_the_followers_instead_of_hanging_them() {
         2,
         "one 401 each"
     );
-    // Lead's 401 + follower's 401 + the follower's replay.
     assert_eq!(rig.network.requests().len(), 3);
 }

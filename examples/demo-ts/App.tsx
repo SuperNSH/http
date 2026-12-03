@@ -2,12 +2,6 @@ import { type JSX, mount, signal, Text, View } from "nsh";
 import { createClient, type HttpError, type NetworkEvent, type TokenProvider } from "nsh-http";
 import { createQuery, QueryClient } from "nsh-query";
 
-// On 0.6.0 `process.env` and `fs` exist only on native hosts behind capability grants, and
-// this app also runs on device targets (emulator, simulator), so the echo
-// base URL is discovered by probing /health over the documented window — the
-// pinned default 8123 plus the fallback ports the server takes when 8123 is
-// already bound (the window is defined once in the repository README).
-// 10.0.2.2 is the Android emulator's host loopback.
 const WINDOW_START = 8123;
 const WINDOW_END = 8132;
 const PORTS = Array.from({ length: WINDOW_END - WINDOW_START + 1 }, (_, i) => WINDOW_START + i);
@@ -15,8 +9,6 @@ const CANDIDATES = [
   ...PORTS.map((port) => `http://127.0.0.1:${port}`),
   ...PORTS.map((port) => `http://10.0.2.2:${port}`),
 ];
-// Per-candidate probe budget: candidates with nothing behind them reject at
-// once (refused) or at this timeout, so the sweep stays bounded.
 const PROBE_TIMEOUT = 500;
 
 interface ScreenProps {
@@ -24,7 +16,6 @@ interface ScreenProps {
   home: () => void;
 }
 
-// One tappable action, styled once from tokens: the demo's button shape.
 function Action(props: { id: string; label: string; onPress: () => void; secondary?: boolean }) {
   return (
     <View
@@ -45,7 +36,6 @@ function Action(props: { id: string; label: string; onPress: () => void; seconda
   );
 }
 
-// One state readout: muted label over a foreground value, in a muted card.
 function Card(props: { label: string; value: string; destructive?: boolean }) {
   return (
     <View class="gap-0.5 rounded-(--radius) bg-muted px-3 py-2">
@@ -57,7 +47,6 @@ function Card(props: { label: string; value: string; destructive?: boolean }) {
   );
 }
 
-// One home entry: title and hint behind a tappable bordered card.
 function ScreenLink(props: { id: string; title: string; hint: string; open: () => void }) {
   return (
     <View
@@ -146,11 +135,6 @@ function QueryScreen(props: ScreenProps) {
   const client = createClient({ baseUrl: props.url() });
   const topic = signal(1);
   const queryClient = new QueryClient();
-  // TanStack's options accessor tracks the key, so bumping `topic` moves the
-  // query to a new key; a released key's load keeps running by design (its
-  // cache serves a move back), and `replace` cancels it explicitly. The
-  // fetcher hands TanStack's AbortSignal to the client, so the cancel kills
-  // the request on the wire and the server log proves it.
   const post = createQuery<{ route: string; delay: number }>(
     () => ({
       queryKey: ["post", String(topic())],
@@ -170,8 +154,6 @@ function QueryScreen(props: ScreenProps) {
       (line) => line.event === "aborted" && line.path === "/slow" && line.id !== undefined && !ended.has(line.id),
     );
   };
-  // The server notices the disconnect a beat after the client aborts, so the
-  // check retries a few times before it concedes.
   const checkLog = () => {
     const attempt = (left: number) => {
       client
@@ -213,8 +195,6 @@ function AuthScreen(props: ScreenProps) {
   const refreshes = signal(0);
   const done = signal(0);
   const failed = signal(0);
-  // The refresh takes real time (the server round trip, or the stub's timer),
-  // so the concurrent 401s genuinely overlap it and share one flight.
   const provider: TokenProvider = {
     token: () => current,
     refresh: () =>
@@ -286,9 +266,6 @@ function App() {
   const base = signal<string | null | undefined>(undefined);
   const screen = signal<string | null>(null);
   void (async () => {
-    // Every candidate is probed at once, each with its own short timeout; the
-    // first one that answers /health wins, so the sweep is bounded by one
-    // probe budget however many candidates sit behind nothing.
     try {
       const winner = await Promise.any(
         CANDIDATES.map(async (candidate) => {

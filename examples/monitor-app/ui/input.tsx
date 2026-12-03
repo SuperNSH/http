@@ -1,6 +1,5 @@
 import { Input as BaseInput } from "nsh/base";
 
-/** The app's text field: one wrapper over the base input, styled once from tokens. */
 export function SearchInput(props: { placeholder: string; value: string; onChange: (value: string) => void; testID?: string }) {
   return (
     <BaseInput

@@ -18,7 +18,6 @@ const PARTS: UploadPart[] = [
   { name: "file", value: new Blob([new TextEncoder().encode("png-bytes")], { type: "image/png" }), filename: "cat.png" },
 ];
 
-/** The encoded body with control characters shown, so a text row can carry it. */
 function escapeBytes(bytes: Uint8Array): string {
   return new TextDecoder()
     .decode(bytes)
@@ -83,8 +82,6 @@ function UploadScreen() {
     );
   };
   const reroll = (): void => {
-    // Pin the generated boundary so every candidate collides with the part, and the
-    // candidate cap is reached deterministically.
     const real = crypto.randomUUID;
     crypto.randomUUID = () => "00000000-0000-4000-8000-000000000000";
     const parts: UploadPart[] = [{ name: "note", value: `x ----nsh-http-00000000000040008000000000000000 y` }];

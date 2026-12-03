@@ -1,7 +1,3 @@
-//! Behavior row 10: the observer emit points — one NetworkEvent per request
-//! attempt, honest timings (duration real, ttfbMs null on the Rust side),
-//! on success and on failure, retries included.
-
 mod common;
 
 use std::sync::OnceLock;
@@ -17,8 +13,6 @@ struct Nothing;
 
 static OBSERVE: OnceLock<Fixture<Nothing>> = OnceLock::new();
 
-/// A fast route and a slow route, one GET that fails at the transport, and a
-/// flaky route whose retry is its own attempt.
 fn observe_rig() -> common::Rig {
     Fixture::start(
         &OBSERVE,
@@ -67,19 +61,13 @@ fn ObserveApp() -> impl IntoElement {
 #[test]
 fn every_attempt_emits_one_honest_event() {
     let mut rig = observe_rig();
-    // Mount first, then move the manual clock past the slow route's delay
-    // (120 ms) and the retry's backoff (10 ms).
     rig.app.wait_for("text:waiting").unwrap();
     rig.app.run_for(Duration::from_millis(300)).unwrap();
     rig.app.wait_for("text:done").unwrap();
 
     let events = rig.events.lock().unwrap();
-    // 3 routes, but /dead retries once: 4 attempts, 4 events.
     assert_eq!(events.len(), 4);
 
-    // The frozen wire shape: ids unique, camelCase lives in the serde names
-    // (asserted through the struct's fields here), and the timing fields are
-    // honest.
     for (first, second) in events.iter().zip(events.iter().skip(1)) {
         assert_ne!(first.id, second.id, "each attempt has its own id");
     }
@@ -140,8 +128,6 @@ fn every_attempt_emits_one_honest_event() {
         "it started after the backoff"
     );
 
-    // startedAtMs runs on the app's clock and durationMs measures it: the
-    // retry cannot finish before the attempt it follows.
     assert!(
         events
             .windows(2)
@@ -151,7 +137,6 @@ fn every_attempt_emits_one_honest_event() {
 
 #[test]
 fn the_event_serializes_with_the_frozen_camel_case_names() {
-    // The wire shape nsh-firebase consumes: serde renames every field.
     let event = nsh_http::NetworkEvent {
         id: "e1".to_owned(),
         method: "GET".to_owned(),

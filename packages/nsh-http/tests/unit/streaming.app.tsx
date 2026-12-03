@@ -15,17 +15,11 @@ function Row(props: { id: string; label: string; onPress?: () => void }) {
   );
 }
 
-/** A Response whose body trickles in on timers, so the manual clock paces the chunks.
- * The stub network answers whole bodies (its response shape has no chunked form), and
- * this runs on the platform's own Response/stream types. Honors `request.signal` the
- * way the platform fetch does, so a caller cancel really breaks the stream. */
 function pacedTransport(options: {
   pieces: (Uint8Array | string)[];
   gapMs: number;
-  /** `error` breaks the stream after the pieces. */
   end?: "close" | "error";
   totalBytes?: number | null;
-  /** Extra body chunks sent forever, so a cancel test has something mid-flight. */
   hold?: boolean;
 }): Transport {
   return (request: HttpRequest): Promise<Response> => {
@@ -131,7 +125,6 @@ function DownloadScreen() {
 function StreamScreen() {
   const echoed = signal("pending");
   const stubbed = signal("pending");
-  // Reads the streamed body back, so the test sees exactly the chunks the request carried.
   const echo: Transport = async (request: HttpRequest): Promise<Response> => {
     const reader = request.body instanceof ReadableStream ? request.body.getReader() : null;
     const decoder = new TextDecoder();

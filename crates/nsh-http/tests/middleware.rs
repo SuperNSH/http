@@ -1,7 +1,3 @@
-//! Behavior row 6: middleware reads and changes requests and responses, and
-//! the order — first installed first on the request, last on the response —
-//! is the thing the test proves.
-
 mod common;
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,8 +16,6 @@ fn note(log: &Log, event: &str) {
         .push(event.to_owned());
 }
 
-/// A middleware as a closure, through the `Fn` blanket impl: logs its side on
-/// the way in and on the way out.
 fn trace(name: &'static str, log: Log) -> Arc<dyn Middleware> {
     Arc::new(
         move |request: Request, next: Next| -> BoxFuture<Result<Response, Error>> {
@@ -104,8 +98,6 @@ fn middleware_runs_first_installed_first_on_the_request_and_last_on_the_response
 
 static MUTATE: OnceLock<Fixture<()>> = OnceLock::new();
 
-/// Stamps every request with `x-trace` and rewrites every response body, so
-/// the decoded value proves the change went through both directions.
 fn mutate_middleware() -> Arc<dyn Middleware> {
     Arc::new(
         move |mut request: Request, next: Next| -> BoxFuture<Result<Response, Error>> {
@@ -167,9 +159,7 @@ fn MutateApp() -> impl IntoElement {
 fn middleware_changes_reach_the_transport_and_the_decode() {
     let mut rig = mutate_rig();
     rig.app.wait_for("text:done").unwrap();
-    // The rewritten body is what the client decoded.
     assert!(common::shows_containing(&rig.app, "mutated changed"));
-    // The stamped header is what the transport sent.
     let sent = rig.network.requests();
     assert_eq!(sent.len(), 1);
     assert!(

@@ -15,17 +15,12 @@ function Row(props: { id: string; label: string; onPress?: () => void }) {
 }
 
 interface Script {
-  /** Raw SSE text pieces, each sent one timer after the previous (0 ms: all at once). */
   pieces: string[];
   then: "close" | "error" | "hold";
-  /** The connect's status (200). */
   status?: number;
-  /** The connect's content type ("text/event-stream"). */
   contentType?: string;
 }
 
-/** A scripted event-stream source over the platform's Response/stream types. Honors
- * `request.signal` like the platform fetch does, so a cancel really breaks the stream. */
 function scriptedSse(scripts: Script[], onCancel?: () => void): Transport {
   let index = 0;
   return (request: HttpRequest): Promise<Response> => {

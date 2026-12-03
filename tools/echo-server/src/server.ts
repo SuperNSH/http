@@ -1,20 +1,11 @@
-// Local sandbox echo server for the nsh-http build. Binds 127.0.0.1 on an
-// OS-assigned port and records the port in .runtime.json — the file every
-// other area reads — only after its own /health check answers.
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createJsonLog, type JsonLog } from "./log";
 
 const HOST = "127.0.0.1";
 const ECHO_DIR = join(import.meta.dir, "..");
-// Bun's default idle timeout would cut off slow routes and look like an abort.
 const IDLE_TIMEOUT = 0;
 const MAX_BYTES = 100_000_000;
-// CORS: sandbox tooling for local tests and demos, so the default is
-// permissive on purpose — the nsh web host's page is cross-origin to this
-// server. OPTIONS preflights are answered before routing and stay out of the
-// log: they are browser plumbing, and a logged preflight would pollute the
-// criterion-9 aborted-line proof and every /log tail.
 const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
@@ -24,9 +15,7 @@ const CORS_HEADERS: Record<string, string> = {
 };
 
 interface ServerOpts {
-  /** Defaults: ECHO_LOG_PATH, else .runtime.log (temp file under bun test). */
   logPath?: string;
-  /** Defaults: ECHO_RUNTIME_PATH, else .runtime.json (never written under bun test). */
   runtimePath?: string | null;
 }
 
@@ -42,31 +31,23 @@ interface Ctx {
   request: Request;
   url: URL;
   signal: AbortSignal;
-  /** Resolves once the client disconnects (immediately when already gone). */
   disconnect(): Promise<void>;
-  /** Log the end line; a no-op after abort. */
   complete(status: number): void;
-  /** Log the aborted line; idempotent. */
   abort(): void;
-  /** Streaming routes call this so the wrapper does not log `end` at return time. */
   deferEnd(): void;
 }
 
 interface AppState {
-  // One hit counter per `fail` value, so concurrent flaky tests stay independent.
   flakyHits: Map<number, number>;
   log: JsonLog;
 }
 
-/** The last `tail` log lines, parsed, oldest first. Test VMs on 0.4.0 cannot
- * read files, so the nsh-query cancellation proof goes through this route. */
 async function handleLog(ctx: Ctx, state: AppState): Promise<Response> {
   const tail = clampInt(ctx.url.searchParams.get("tail"), 20, 1, 1000);
   let raw: string;
   try {
     raw = await Bun.file(state.log.path).text();
   } catch {
-    // No log yet (fresh server, nothing answered): an empty tail is the truth.
     return json({ lines: [] });
   }
   const lines = raw.split("\n").filter((line) => line.trim() !== "");
@@ -120,7 +101,6 @@ async function handleSlow(ctx: Ctx): Promise<Response> {
 function handleStatus(ctx: Ctx): Response {
   const code = Number(ctx.url.pathname.split("/")[2]);
   if (!Number.isInteger(code) || code < 200 || code > 599) return json({ error: "bad_status" }, 400);
-  // 204 and 304 forbid a body in the Response constructor.
   if (code === 204 || code === 304) return new Response(null, { status: code });
   return json({ status: code }, { status: code });
 }
@@ -179,8 +159,6 @@ function handleStream(ctx: Ctx): Response {
 function handleSse(ctx: Ctx): Response {
   const count = clampInt(ctx.url.searchParams.get("count"), 20, 1, 10_000);
   const delay = clampInt(ctx.url.searchParams.get("delay"), 10, 0, 5_000);
-  // Reconnect replays starting at the id the client last saw, not after it;
-  // an id beyond count means there is nothing left to replay.
   const last = Number(ctx.request.headers.get("last-event-id"));
   let next = Number.isInteger(last) ? Math.min(Math.max(last, 1), count + 1) : 1;
   ctx.deferEnd();
@@ -306,8 +284,6 @@ async function routeRequest(ctx: Ctx, state: AppState): Promise<Response> {
   }
   if (path === "/redirect/refused") {
     if (method !== "GET") return methodNotAllowed("GET");
-    // refused.invalid is a host no test app declares: capability refusal on a
-    // redirect hop must stay distinguishable from a network failure.
     return new Response(null, { status: 302, headers: { location: "http://refused.invalid/next" } });
   }
   if (path === "/redirect/local") {
@@ -330,9 +306,6 @@ function createFetchHandler(state: AppState, log: JsonLog) {
     const url = new URL(request.url);
     const id = crypto.randomUUID();
     const startedAt = performance.now();
-    // /log reads the log, so logging it would append to the very tail the
-    // next reader is about to fetch; a preflight is not a request at all.
-    // Both stay out of their own answers.
     const quiet = url.pathname === "/log" || request.method === "OPTIONS";
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: new Headers(CORS_HEADERS) });
@@ -420,18 +393,12 @@ async function verifyHealth(port: number): Promise<boolean> {
       const res = await fetch(`http://${HOST}:${port}/health`);
       if (res.ok) return true;
     } catch {
-      // not accepting connections yet
     }
     await sleep(50);
   }
   return false;
 }
 
-// The pinned default and its fallback window, defined once and mirrored by the
-// repository README and examples/demo-ts's probe: a port taken (EADDRINUSE)
-// falls through to the next in 8123..8132, so a second server — the clean-clone
-// case where another checkout's server already holds 8123 — still starts and
-// names its ACTUAL port in .runtime.json.
 const PINNED_PORT = 8123;
 const WINDOW_END = 8132;
 
@@ -464,13 +431,10 @@ export async function start(opts: ServerOpts = {}): Promise<EchoServerHandle> {
   const { logPath, runtimePath } = resolvePaths(opts);
   const log = createJsonLog(logPath);
   const state: AppState = { flakyHits: new Map(), log };
-  // ECHO_PORT pins the port because apps on device targets cannot read .runtime.json (0.6.0 grants fs/env only on native hosts) —
-  // live suites and apps can only find the server on a port known in advance.
   const requested = process.env.ECHO_PORT ? Number(process.env.ECHO_PORT) : 0;
   const server = bindServer(requested, state, log);
   const port = server.port;
 
-  // The port file is the contract: it appears only once /health provably answers.
   const healthy = await verifyHealth(port);
   if (healthy && runtimePath) {
     await Bun.write(runtimePath, JSON.stringify({ port, pid: process.pid }) + "\n");

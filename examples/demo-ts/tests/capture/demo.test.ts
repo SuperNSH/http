@@ -1,18 +1,8 @@
-// Capture: drives the demo against the live echo server and saves PNGs of the
-// screens to docs/evidence/examples/ via app.screenshot. Only a real target
-// draws the app, so run it from the repository root with:
-//   nsh test examples/demo-ts/tests/capture/demo.test.ts --target macos
-// (or --target web; rename the PNGs to *-web.png before the next run, which
-// overwrites them). Headless, the echo and auth flows still run against the
-// live server, and the query-capture leg skips loudly because the PNGs need
-// drawing.
 import { open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
 const NONE = "text:base none (ports 8123..8132)";
 
-// The page must have drawn SOMETHING before the flows make sense; if nothing
-// renders, the run skips loudly instead of failing with an empty screen.
 async function settled(app: App): Promise<boolean> {
   try {
     await app.waitFor("text:/^base /", { timeout: 8000 });
@@ -23,8 +13,6 @@ async function settled(app: App): Promise<boolean> {
   }
 }
 
-// Only a real target draws the app (the documented signal): the PNG and the
-// query-capture leg hang off this.
 async function draws(app: App): Promise<boolean> {
   try {
     await app.screenshot();
@@ -70,10 +58,6 @@ test("captures the demo screens", async () => {
   }
   await shot(app, "docs/evidence/examples/demo-ts-echo.png");
   await app.press("id:home");
-  // The query screen must show the cancellation outcome, not just the
-  // replacement: replace while /slow is in flight, wait for the aborted
-  // request to land in the server's log (read back over GET /log), and take
-  // the picture of the checked state (behavior row 15).
   await app.press("id:open-Query");
   await app.waitFor("text:pending · fetching");
   await app.press("id:replace-query");

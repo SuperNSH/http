@@ -1,7 +1,3 @@
-//! The capability-refusal probe: a rust root whose nsh.json declares only
-//! `127.0.0.1`. Three outcomes land in `lines`; the TSX test reads them. Port comes from ECHO_PORT, else the echo
-//! server's `.runtime.json`.
-
 use nsh_base::theme;
 use nsh_core::element::desktop::window as app_window;
 use nsh_core::prelude::*;
@@ -13,8 +9,6 @@ fn native(registry: &mut Registry) {
 }
 
 fn echo_port() -> u16 {
-    // The test sets ECHO_PORT; otherwise the echo server's runtime file,
-    // four levels up from this app's src/ directory.
     if let Ok(raw) = std::env::var("ECHO_PORT") {
         return raw.parse().expect("ECHO_PORT parses");
     }
@@ -46,7 +40,6 @@ async fn run_suite(lines: Signal<Vec<String>>) {
         .retry(nsh_http::RetryPolicy::off())
         .build();
 
-    // D1: a declared host (127.0.0.1) — the baseline that must work.
     match client.get::<serde_json::Value>("/fast").await {
         Ok(value) => {
             let route = value.get("route").and_then(|r| r.as_str()).unwrap_or("?");
@@ -55,8 +48,6 @@ async fn run_suite(lines: Signal<Vec<String>>) {
         Err(error) => note(&lines, format!("D1 declared: Err {error}")).await,
     }
 
-    // D2: an undeclared host (localhost is not in the declaration), through
-    // the client, which must classify the engine's refusal.
     let undeclared = format!("http://localhost:{port}/health");
     match client
         .execute("GET", &undeclared, &CallOptions::new())
@@ -78,9 +69,6 @@ async fn run_suite(lines: Signal<Vec<String>>) {
         Err(other) => note(&lines, format!("D2 undeclared-host: Err {other}")).await,
     }
 
-    // D3: the redirect hop — /redirect/refused answers 302 to
-    // http://refused.invalid/next, a host the app does not declare; the
-    // engine re-checks every hop.
     match client
         .execute("GET", "/redirect/refused", &CallOptions::new())
         .await
@@ -103,7 +91,6 @@ async fn run_suite(lines: Signal<Vec<String>>) {
     note(&lines, "CAPABILITY-RS-DONE".to_owned()).await;
 }
 
-/// The application's root component.
 #[component]
 pub fn App() -> impl IntoElement {
     let lines = signal(Vec::<String>::new());

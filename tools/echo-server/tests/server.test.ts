@@ -1,6 +1,3 @@
-// LIVE: these tests run a real server instance on loopback 127.0.0.1 (port 0) —
-// the echo server's own contract is the sandbox the stubbed suites rely on, so
-// it must be exercised over real sockets. No external network is touched.
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -15,7 +12,6 @@ let srv: EchoServerHandle;
 let base: string;
 
 beforeAll(async () => {
-  // runtimePath: null keeps the suite off the real .runtime.json.
   srv = await start({ runtimePath: null });
   base = `http://127.0.0.1:${srv.port}`;
 });
@@ -33,7 +29,6 @@ function readLog(): LogLine[] {
     .map((line) => JSON.parse(line));
 }
 
-/** Most recent start line for a path — the suite runs sequentially, so "last" is ours. */
 function lastStart(path: string): LogLine & { id: string } {
   const starts = readLog().filter((l) => l.event === "start" && l.path === path);
   expect(starts.length).toBeGreaterThan(0);
@@ -372,8 +367,6 @@ describe("/log", () => {
     const body = (await res.json()) as { lines: unknown[] };
     expect(body.lines.length).toBeLessThanOrEqual(20);
 
-    // A fresh server has already logged its own /health check, so the
-    // empty-file branch needs the log truncated under it.
     const dir = await mkdtemp(join(tmpdir(), "nsh-http-echo-log-"));
     const empty = await start({ runtimePath: null, logPath: join(dir, "empty.log") });
     try {
@@ -480,7 +473,7 @@ describe("start-up contract", () => {
 			try {
 				return await Bun.file(runtimePath).json();
 			} catch {
-				return null; // not written yet — the server only writes it once /health answered
+				return null;
 			}
 		};
 		const first = spawnOn("first");
@@ -495,15 +488,12 @@ describe("start-up contract", () => {
 			}
 			expect(a).not.toBeNull();
 			expect(b).not.toBeNull();
-			// Both landed inside the documented window, on distinct ports: the
-			// second did not die on the first's port and did not reuse it.
 			for (const one of [a!, b!]) {
 				expect(one.port).toBeGreaterThanOrEqual(8123);
 				expect(one.port).toBeLessThanOrEqual(8132);
 			}
 			expect(b!.port).not.toBe(a!.port);
 			expect(b!.pid).not.toBe(a!.pid);
-			// Each runtime file names its own server, and each server answers.
 			expect(first.pid).toBe(a!.pid);
 			expect(second.pid).toBe(b!.pid);
 			for (const one of [a!, b!]) {
@@ -536,7 +526,6 @@ describe("start-up contract", () => {
         try {
           runtime = await Bun.file(runtimePath).json();
         } catch {
-          // not written yet — the server only writes it once /health answered
         }
       }
       expect(runtime).not.toBeNull();

@@ -1,5 +1,3 @@
-// Per-client and per-call timeouts, composed with the caller's cancellation
-// (behavior row 4).
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 

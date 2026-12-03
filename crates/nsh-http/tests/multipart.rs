@@ -1,9 +1,3 @@
-//! Behavior row 13, multipart half: the encoder's exact wire format lives in
-//! unit tests inside `src/multipart.rs`; here a form rides the client
-//! pipeline on stubs — content type, exact bytes, and the error a collision
-//! raises before anything goes out. The wire-level proof (the echo server's
-//! `POST /multipart` really parsing the parts) lives in `tests/live_streams.rs`.
-
 mod common;
 
 use std::sync::{Arc, OnceLock};
@@ -23,7 +17,6 @@ struct SeenRequest {
     body: Vec<u8>,
 }
 
-/// What the transport actually saw, read back from the stub network's log.
 fn seen(rig: &common::Rig) -> SeenRequest {
     let requests = rig.network.requests();
     assert_eq!(requests.len(), 1, "exactly one POST");
@@ -42,8 +35,6 @@ fn seen(rig: &common::Rig) -> SeenRequest {
 
 static POST: OnceLock<Fixture<()>> = OnceLock::new();
 
-/// The stub answers JSON; what the pipeline put on the wire is asserted from
-/// the network's request log.
 fn post_rig() -> common::Rig {
     let handler: StubHandler = Arc::new(move |_request: HttpRequest, reply: StubReply| {
         reply.send(json(200, r#"{"received":true}"#));
@@ -104,7 +95,6 @@ fn a_form_posts_its_content_type_and_exact_bytes_through_the_client() {
         "{:?}",
         rig.app.screen().texts()
     );
-    // What reached the transport is the form, byte for byte, named as multipart.
     let wire = seen(&rig);
     assert_eq!(
         wire.content_type.as_deref(),
@@ -112,8 +102,6 @@ fn a_form_posts_its_content_type_and_exact_bytes_through_the_client() {
     );
     assert_eq!(wire.body, form().encode().unwrap());
 }
-
-// --- an encoding failure never reaches the wire ---------------------------------
 
 static COLLISION: OnceLock<Fixture<()>> = OnceLock::new();
 
@@ -136,8 +124,6 @@ fn CollisionApp() -> impl IntoElement {
     let done = scenario.done;
     let client = COLLISION.get().expect("fixture").client.clone();
     spawn(async move {
-        // The fixed boundary occurs inside the field's content: encoding
-        // fails before any request is built.
         let form = MultipartForm::with_boundary("X")
             .unwrap()
             .text("field", "X marks");

@@ -1,5 +1,3 @@
-// The six failure kinds (behavior row 3): each surfaces through the client with its own
-// `kind`, refused-by-capability apart from plain network failure.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -39,8 +37,6 @@ test("a timeout and a caller's cancel are kinds of their own", async () => {
 });
 
 test("a host the app's capabilities do not declare is refused through the client", async () => {
-  // The stub route exists, but example.com is not in nsh.json's network hosts: the
-  // capability gate must answer before any stub does.
   const app = await show("Errors", { [`GET https://example.com/refused`]: { body: { ok: true } } });
   await app.press("id:refuse");
   await app.waitFor("text:refused refused");

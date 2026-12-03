@@ -1,12 +1,3 @@
-//! Behavior row 14: SSE connect, reconnect with backoff and `Last-Event-ID`,
-//! and clean cancellation, on stubs and the manual clock. The stub cannot
-//! stream a body in pieces (`StubNetwork` answers whole), which on 0.6.0 is
-//! exactly what the production Rust transport does too (`docs/decision.md`,
-//! experiment 2): the parse-then-reconnect machinery here runs against the
-//! same shape the wire gives it. The wire-level proof — a real server
-//! streaming events and replaying on `Last-Event-ID` — lives in
-//! `tests/live_streams.rs`.
-
 mod common;
 
 use std::cell::RefCell;
@@ -32,7 +23,6 @@ fn sse_body(events: &[(&str, &str)]) -> Vec<u8> {
     body
 }
 
-/// An `event-stream` response for the stub (whole body; the stub always ends).
 fn event_stream(body: Vec<u8>) -> nsh_testing::StubResponse {
     let mut response = nsh_testing::StubResponse::default();
     response.status = 200;
@@ -41,16 +31,12 @@ fn event_stream(body: Vec<u8>) -> nsh_testing::StubResponse {
     response
 }
 
-// --- reconnect with Last-Event-ID ---------------------------------------------
-
 struct ReconnectRig {
     last_event_ids: Arc<Mutex<Vec<Option<String>>>>,
 }
 
 static RECONNECT: OnceLock<Fixture<ReconnectRig>> = OnceLock::new();
 
-/// Connect 1 (no `Last-Event-ID`): events 1 and 2, then the server closes.
-/// Connect 2 (`Last-Event-ID: 2`): event 3; the client stops there.
 fn reconnect_rig() -> common::Rig {
     let last_event_ids = Arc::new(Mutex::new(Vec::new()));
     let recorder = last_event_ids.clone();
@@ -122,7 +108,6 @@ fn a_reconnect_carries_last_event_id_after_backoff_and_stops_on_cancel() {
         );
     }
 
-    // Two connects: the second asked from where the first ended.
     let requests = rig.network.requests();
     assert_eq!(requests.len(), 2, "one reconnect, no more after cancel");
     let ids = RECONNECT
@@ -139,8 +124,6 @@ fn a_reconnect_carries_last_event_id_after_backoff_and_stops_on_cancel() {
         "the reconnect names the last id"
     );
 
-    // The reconnect waited the backoff on the manual clock (events quantize
-    // to frames; the wait must be at least the full backoff).
     let events = rig.events.lock().unwrap();
     let gap = events[1].started_at_ms - events[0].started_at_ms;
     assert!(
@@ -149,12 +132,8 @@ fn a_reconnect_carries_last_event_id_after_backoff_and_stops_on_cancel() {
     );
 }
 
-// --- the server's retry field --------------------------------------------------
-
 static RETRY_FIELD: OnceLock<Fixture<()>> = OnceLock::new();
 
-/// The first body carries `retry: 250`: the reconnect must wait 250, not the
-/// 1000 ms default.
 fn retry_field_rig() -> common::Rig {
     let handler: StubHandler = Arc::new(|_request: HttpRequest, reply: StubReply| {
         let mut body = b"retry: 250\n".to_vec();
@@ -211,8 +190,6 @@ fn the_server_retry_field_sets_the_reconnect_delay() {
     );
 }
 
-// --- cancel during the backoff, from another thread ----------------------------
-
 static MID_BACKOFF_TOKEN: OnceLock<CancelToken> = OnceLock::new();
 
 static MID_BACKOFF: OnceLock<Fixture<()>> = OnceLock::new();
@@ -253,9 +230,6 @@ fn MidBackoffApp() -> impl IntoElement {
     scenario.view()
 }
 
-/// A cancel from off the engine thread, while the loop is parked in the
-/// backoff wait, ends it promptly — well before the backoff would fire — and
-/// no second connect ever runs.
 #[test]
 fn a_cancel_during_the_backoff_stops_the_loop_before_the_next_connect() {
     let mut rig = mid_backoff_rig();
@@ -264,8 +238,6 @@ fn a_cancel_during_the_backoff_stops_the_loop_before_the_next_connect() {
         .get()
         .expect("the app stored its token")
         .cancel();
-    // Far less than the 1000 ms backoff: the wake from the cancel alone
-    // must end the loop.
     rig.app.run_for(Duration::from_millis(200)).unwrap();
     assert!(
         common::shows_containing(&rig.app, "clean true"),
@@ -278,10 +250,6 @@ fn a_cancel_during_the_backoff_stops_the_loop_before_the_next_connect() {
     );
 }
 
-// --- dropping the listen task ---------------------------------------------------
-
-// A `Spawned` handle is `Rc`-held on the engine thread: a thread_local, as in
-// tests/timeout.rs.
 thread_local! {
     static LISTEN_TASK: RefCell<Option<Spawned<()>>> = const { RefCell::new(None) };
 }
@@ -355,8 +323,6 @@ fn DropApp() -> impl IntoElement {
         ))
 }
 
-// --- connects that do not produce a stream -------------------------------------
-
 static STATUS: OnceLock<Fixture<()>> = OnceLock::new();
 
 fn status_rig(status: u16) -> common::Rig {
@@ -390,8 +356,6 @@ fn StatusApp() -> impl IntoElement {
     scenario.view()
 }
 
-/// A non-2xx connect is the server refusing SSE: the source ends with the
-/// pipeline's status error and does not reconnect.
 #[test]
 fn a_non_2xx_connect_ends_the_source_without_a_reconnect() {
     let mut rig = status_rig(503);
@@ -403,8 +367,6 @@ fn a_non_2xx_connect_ends_the_source_without_a_reconnect() {
         "no SSE reconnect on a status"
     );
 }
-
-// --- a body that is not an event stream -----------------------------------------
 
 static WRONG_TYPE: OnceLock<Fixture<()>> = OnceLock::new();
 
@@ -448,8 +410,6 @@ fn a_json_body_is_refused_without_a_reconnect() {
     assert_eq!(rig.network.requests().len(), 1);
 }
 
-// --- exhausted failed connects ---------------------------------------------------
-
 static FLAKY_CONNECT: OnceLock<Fixture<()>> = OnceLock::new();
 
 fn flaky_connect_rig() -> common::Rig {
@@ -484,8 +444,6 @@ fn FlakyConnectApp() -> impl IntoElement {
     scenario.view()
 }
 
-/// Two failed connects (bounded by `max_attempts`), the second after a full
-/// backoff, then the last error stands.
 #[test]
 fn failed_connects_back_off_and_exhaust_the_attempt_bound() {
     let mut rig = flaky_connect_rig();

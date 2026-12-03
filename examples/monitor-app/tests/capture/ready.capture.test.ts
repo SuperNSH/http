@@ -1,11 +1,3 @@
-// LIVE: captures the ready screen against the real echo server (README's port
-// contract: pinned 127.0.0.1:8123, falling through 8123..8132 on EADDRINUSE), so
-// durationMs and ttfbMs are the device's honest timings (satisfaction criterion 7).
-// A headless run asserts the live behavior but draws nothing, so the screenshot needs
-// a target: the device operator captures per target with e.g.
-//   nsh test examples/monitor-app/tests/capture/ready.capture.test.ts --target ios
-// which saves docs/evidence/monitor/<os>-ready.png (the os comes from the app's
-// Storage, because the app cannot see the caller's environment on device targets).
 import { expect, open, test } from "nsh/test";
 
 const WINDOW_START = 8123;

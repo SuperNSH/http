@@ -1,15 +1,3 @@
-// LIVE: the nsh-query cancellation proof (behavior row 15) — replacing the
-// query aborts the in-flight /slow request, and the echo server's log proves
-// it. The proof needs a runner whose network stack propagates an abort to the
-// wire: on `nsh test --target` the app fetches over the real stack and the
-// server logs `aborted`. The headless runner's live network (UreqNetwork) still
-// rejects the fetch on 0.6.0 but keeps a request blocked in a read running
-// server-side (docs/upstream-issues.md, issue 2), so there the log never shows
-// it. The runner is told apart the documented way (only a real target draws)
-// and a headless run prints a loud SKIP naming the command that proves it. The
-// echo server must be up somewhere in the port window (default 8123, fallback
-// 8123..8132 — the repository README defines it); without one nothing asserts.
-//   nsh test tests/live/abort.test.ts --target macos
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -53,8 +41,6 @@ test("replacing the query aborts the in-flight /slow request, and the server's l
   await app!.press("id:replace-query");
   await app!.waitFor("text:/^2$/");
   await app!.waitFor("text:pending · fetching");
-  // The proof rides the network too: the app cannot read the server's
-  // log file on device targets, so the app reads it back through GET /log (tools/echo-server).
   await app!.press("id:check-log");
   await app!.waitFor("text:/^yes/");
 });

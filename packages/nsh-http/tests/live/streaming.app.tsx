@@ -15,10 +15,6 @@ function Row(props: { id: string; label: string; onPress?: () => void }) {
 }
 
 function LiveScreen() {
-  // The headless runtime has no native filesystem and inherits no environment, so the
-  // port cannot be read from tools/echo-server/.runtime.json; the screen probes the
-  // documented pinned default live and a failed probe must be loud, never a silent
-  // drop of live coverage.
   const port = signal<number | null | undefined>(undefined);
   const streamLines = signal("pending");
   const streamLast = signal("pending");
@@ -36,7 +32,6 @@ function LiveScreen() {
           return;
         }
       } catch {
-        // Nothing answered there; try the next candidate.
       }
     }
     console.log(`SKIP (live): no echo server on 127.0.0.1:${PORTS[0]} (candidates: ${PORTS.join(", ")})`);
@@ -59,8 +54,6 @@ function LiveScreen() {
     );
   };
   const bytes = (): void => {
-    // The progress callback is the only writer of this row, so the test really sees
-    // what the download reported — not the result's own byte count.
     download(clientOf(), "/bytes/2048", {
       onProgress: (p) => bytesProgress.set(`${p.receivedBytes}/${p.totalBytes === null ? "null" : p.totalBytes}${p.done ? " done" : ""}`),
     }).then(

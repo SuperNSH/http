@@ -1,13 +1,3 @@
-//! LIVE: these tests run against the real echo server (`tools/echo-server`,
-//! port from its `.runtime.json`) over `UreqNetwork`, proving on the wire what
-//! the stubs cannot: a server dripping `/stream` chunks and closing `/sse`,
-//! the reconnect's `Last-Event-ID` replay, a real `/multipart` parse, and a
-//! real `Content-Length` on `/bytes/:n`. They carry `#[ignore]` (run with
-//! `cargo test -- --ignored` while the server is up) and fail loudly when the
-//! port file is missing. The honest 0.6.0 limit under test: the Rust transport
-//! resolves a request only at end of body (docs/decision.md, experiment 2),
-//! so a dripped stream arrives whole and progress reports exactly once.
-
 mod common;
 
 use std::future::Future;
@@ -27,7 +17,6 @@ use nsh_http::{
 
 use common::Fixture;
 
-/// The echo server's port, read fresh: no file, no test.
 fn echo_port() -> u16 {
     let path = Path::new("../../tools/echo-server/.runtime.json");
     let raw = std::fs::read_to_string(path).unwrap_or_else(|error| {
@@ -44,18 +33,14 @@ fn echo_port() -> u16 {
     u16::try_from(port).expect("the port fits u16")
 }
 
-/// One sent request: method, URL, headers.
 type Sent = (String, String, Vec<(String, String)>);
 
-/// Every request one test's app sent, in order, so the tests can assert what
-/// the pipeline actually put on the wire.
 #[derive(Clone)]
 struct Wire {
     sent: Arc<Mutex<Vec<Sent>>>,
 }
 
 impl Wire {
-    /// The middleware that records into this wire.
     fn capture() -> (Arc<dyn Middleware>, Self) {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let sink = sent.clone();
@@ -74,7 +59,6 @@ impl Wire {
         (middleware, Self { sent })
     }
 
-    /// The headers of the requests to `method` + a URL fragment, in order.
     fn headers_of(&self, method: &str, url_contains: &str) -> Vec<Vec<(String, String)>> {
         self.sent
             .lock()
@@ -85,8 +69,6 @@ impl Wire {
             .collect()
     }
 
-    /// The `last-event-id` header of the `index`-th (0-based) request to
-    /// `method` + a URL fragment.
     fn last_event_id(&self, method: &str, url_contains: &str, index: usize) -> Option<String> {
         self.headers_of(method, url_contains)
             .get(index)
@@ -98,21 +80,16 @@ impl Wire {
             })
     }
 
-    /// How many requests went to `method` + a URL fragment.
     fn count(&self, method: &str, url_contains: &str) -> usize {
         self.headers_of(method, url_contains).len()
     }
 }
 
-/// One test's rig: its own app, its own wire log, one flow per app.
 struct LiveRig {
     wire: Wire,
     base_url: String,
 }
 
-/// Builds a test's fixture: the echo base URL, no client timeout and no
-/// retries (a stream outlives any deadline, and reconnection is the SSE
-/// source's own job), the wire recorder installed as middleware.
 fn live_rig(
     cell: &'static OnceLock<Fixture<LiveRig>>,
     make_root: impl FnOnce(&Fixture<LiveRig>) -> Root,
@@ -143,8 +120,6 @@ fn progress_collector() -> (
     });
     (seen, sink)
 }
-
-// --- /stream: a dripped body arrives whole --------------------------------------
 
 static STREAM: OnceLock<Fixture<LiveRig>> = OnceLock::new();
 
@@ -211,8 +186,6 @@ fn the_stream_arrives_whole_with_one_progress_report() {
     );
 }
 
-// --- /sse: close, reconnect with Last-Event-ID, replay --------------------------
-
 static SSE: OnceLock<Fixture<LiveRig>> = OnceLock::new();
 
 fn sse_rig() -> common::Rig {
@@ -229,9 +202,6 @@ fn SseApp() -> impl IntoElement {
         .client
         .clone();
     spawn(async move {
-        // Three events, the server closes, a reconnect carries Last-Event-ID: 3
-        // and replays id 3 (the server resumes AT the id: at-least-once), then
-        // the token stops the loop before a third connect.
         let source = EventSource::new(client, "/sse?count=3&delay=10")
             .with_backoff(SseBackoff::new(Duration::from_millis(200)));
         let token = source.token();
@@ -269,9 +239,6 @@ fn sse_reconnects_with_last_event_id_and_replays_from_it() {
         );
     }
     let wire = &SSE.get().unwrap().extra.wire;
-    // Two connects: the first with nothing to replay, the second asking to
-    // resume from id 3. The duplicate id 3 (the server replays AT the id)
-    // was the fourth event; the token cancelled before a third connect.
     assert_eq!(wire.count("GET", "/sse?count=3"), 2, "one replay, no more");
     assert_eq!(wire.last_event_id("GET", "/sse?count=3", 0), None);
     assert_eq!(
@@ -279,8 +246,6 @@ fn sse_reconnects_with_last_event_id_and_replays_from_it() {
         Some("3".to_owned())
     );
 }
-
-// --- /multipart: the real server parses the parts --------------------------------
 
 static MULTIPART: OnceLock<Fixture<LiveRig>> = OnceLock::new();
 
@@ -334,8 +299,6 @@ fn a_multipart_form_is_parsed_by_the_real_server() {
         rig.app.screen().texts()
     );
 }
-
-// --- /bytes/:n: a real Content-Length --------------------------------------------
 
 static BYTES: OnceLock<Fixture<LiveRig>> = OnceLock::new();
 
@@ -395,8 +358,6 @@ fn bytes_download_matches_its_content_length() {
     );
 }
 
-// --- a body that is not an event stream ------------------------------------------
-
 static WRONG_TYPE: OnceLock<Fixture<LiveRig>> = OnceLock::new();
 
 fn wrong_type_rig() -> common::Rig {
@@ -432,7 +393,6 @@ fn a_non_event_stream_is_refused_without_a_reconnect() {
     let mut rig = wrong_type_rig();
     rig.app.wait_for("text:done").unwrap();
     assert!(common::shows_containing(&rig.app, "wrong-type true"));
-    // The /fast connect is the ONLY /fast connect: no SSE retry loop ran.
     assert_eq!(
         WRONG_TYPE.get().unwrap().extra.wire.count("GET", "/fast"),
         1

@@ -1,5 +1,3 @@
-// The mock adapter transport (behavior row 8): it answers its client's requests with
-// no network at all, and works alongside NSH's own stubs in the same app.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 

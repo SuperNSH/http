@@ -1,19 +1,3 @@
-//! Multipart/form-data, built and sent as bytes (behavior row 13).
-//!
-//! The encoder follows RFC 7578 as browsers write it: `--boundary` parts with
-//! a `Content-Disposition` each, a `Content-Type` on file parts only, escaped
-//! `name`/`filename` values, and a closing `--boundary--`. The generated
-//! boundary is checked against every part's content — RFC 2046 forbids a
-//! boundary that occurs inside it — so what [`MultipartForm::encode`] gives
-//! back parses the way it went in. On 0.6.0 the body travels as one byte
-//! buffer through the client pipeline (`HttpBody::Stream` is refused there;
-//! see `docs/decision.md`, experiment 2).
-//!
-//! Note for 0.6.0: the client's `send_request` seam has to carry the
-//! multipart `Content-Type` through to the wire; `MultipartForm::send` is
-//! written against that seam, so it works wherever custom headers on a
-//! `send_request` request are honored.
-
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,13 +7,9 @@ use nsh_core::prelude::HttpResponse;
 use crate::client::HttpClient;
 use crate::error::Error;
 
-/// Why a form could not be encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MultipartError {
-    /// `with_boundary` got something RFC 2046 does not allow.
     InvalidBoundary(String),
-    /// The boundary occurs inside a part's content, so the encoded body
-    /// would not parse; generated boundaries re-roll, fixed ones fail.
     BoundaryCollision,
 }
 
@@ -46,7 +26,6 @@ impl fmt::Display for MultipartError {
 
 impl std::error::Error for MultipartError {}
 
-/// One part of a [`MultipartForm`]: a field or a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Part {
     name: String,
@@ -55,23 +34,9 @@ struct Part {
     bytes: Vec<u8>,
 }
 
-/// A `multipart/form-data` body under construction.
-///
-/// ```no_run
-/// # use nsh_http::multipart::MultipartForm;
-/// # async fn example(client: &nsh_http::HttpClient) -> Result<(), nsh_http::Error> {
-/// let form = MultipartForm::new()
-///     .text("note", "hello")
-///     .file("doc", "doc.txt", "text/plain", b"file body".to_vec());
-/// let response = form.send(client, "http://127.0.0.1:8123/multipart").await?;
-/// # let _ = response;
-/// # Ok(())
-/// # }
-/// ```
 #[derive(Debug, Clone)]
 pub struct MultipartForm {
     boundary: String,
-    /// Generated boundaries re-roll on a content collision; fixed ones fail.
     generated: bool,
     parts: Vec<Part>,
 }
@@ -83,7 +48,6 @@ impl Default for MultipartForm {
 }
 
 impl MultipartForm {
-    /// A form with a generated boundary.
     pub fn new() -> Self {
         Self {
             boundary: generate_boundary(),
@@ -92,8 +56,6 @@ impl MultipartForm {
         }
     }
 
-    /// A form with a fixed boundary, validated per RFC 2046 (1-70 characters
-    /// of the allowed set, no trailing space).
     pub fn with_boundary(boundary: impl Into<String>) -> Result<Self, MultipartError> {
         let boundary = boundary.into();
         let reason = boundary_error(&boundary);
@@ -107,7 +69,6 @@ impl MultipartForm {
         })
     }
 
-    /// Adds a text field (no `Content-Type` on the wire, as browsers write).
     #[must_use]
     pub fn text(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         let value: String = value.into();
@@ -120,8 +81,6 @@ impl MultipartForm {
         self
     }
 
-    /// Adds a file part with its filename and content type (a file without a
-    /// content type is the server's guess, so this takes one).
     #[must_use]
     pub fn file(
         mut self,
@@ -139,19 +98,14 @@ impl MultipartForm {
         self
     }
 
-    /// The boundary this form encodes with.
     pub fn boundary(&self) -> &str {
         &self.boundary
     }
 
-    /// The `Content-Type` header value for this form.
     pub fn content_type(&self) -> String {
         format!("multipart/form-data; boundary={}", self.boundary)
     }
 
-    /// Encodes the whole body. A generated boundary re-rolls when a part's
-    /// content contains it; a fixed one fails with
-    /// [`MultipartError::BoundaryCollision`].
     pub fn encode(&self) -> Result<Vec<u8>, MultipartError> {
         let mut boundary = self.boundary.clone();
         for _ in 0..8 {
@@ -167,10 +121,6 @@ impl MultipartForm {
         Err(MultipartError::BoundaryCollision)
     }
 
-    /// Posts the form through the client pipeline to the absolute `url`:
-    /// encoded bytes as the body, [`MultipartForm::content_type`] as the
-    /// request's `Content-Type` (middleware, observation and the error
-    /// taxonomy all apply — this rides `HttpClient::send_request`).
     pub async fn send(
         self,
         client: &HttpClient,
@@ -187,7 +137,6 @@ impl MultipartForm {
     }
 }
 
-/// Why `boundary` is not a legal RFC 2046 boundary, if it is not one.
 fn boundary_error(boundary: &str) -> Option<String> {
     let len = boundary.len();
     if len == 0 || len > 70 {
@@ -212,15 +161,12 @@ fn boundary_error(boundary: &str) -> Option<String> {
 
 static NEXT_BOUNDARY: AtomicU64 = AtomicU64::new(1);
 
-/// A fresh boundary: the clock and a counter, both legal boundary characters.
 fn generate_boundary() -> String {
     let counter = NEXT_BOUNDARY.fetch_add(1, Ordering::Relaxed);
     let at = nsh_core::time::unix_ms() as u64;
     format!("nsh-http-{at:x}-{counter:x}")
 }
 
-/// Whether any part's content or header values contain the boundary — the
-/// collision RFC 2046 forbids.
 fn parts_contain(parts: &[Part], boundary: &str) -> bool {
     let needle = boundary.as_bytes();
     parts.iter().any(|part| {
@@ -239,7 +185,6 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
-/// The wire bytes: `--boundary` + headers + content per part, then the close.
 fn encode_with(parts: &[Part], boundary: &str) -> Vec<u8> {
     let mut body = Vec::new();
     for part in parts {
@@ -265,8 +210,6 @@ fn encode_with(parts: &[Part], boundary: &str) -> Vec<u8> {
     body
 }
 
-/// Escapes a `name`/`filename` for `Content-Disposition`, per the HTML
-/// form-encoding algorithm: `"` -> `%22`, CR -> `%0D`, LF -> `%0A`.
 fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for character in value.chars() {
@@ -309,7 +252,6 @@ mod tests {
         );
     }
 
-    /// Text parts carry no Content-Type; only the file part does.
     #[test]
     fn only_file_parts_carry_a_content_type() {
         let body = String::from_utf8(form().encode().unwrap()).unwrap();
@@ -340,12 +282,9 @@ mod tests {
         assert!(MultipartForm::with_boundary("x".repeat(71)).is_err());
         assert!(MultipartForm::with_boundary("bad!exclaim").is_err());
         assert!(MultipartForm::with_boundary("trailing ").is_err());
-        // Interior spaces and the RFC punctuation are fine.
         assert!(MultipartForm::with_boundary("a b=c:d.e?f(g)h'i+j,k/l_m-n").is_ok());
     }
 
-    /// A fixed boundary that appears in the content fails; a generated one
-    /// re-rolls so the body still parses.
     #[test]
     fn boundary_collisions_fail_fixed_and_reroll_generated() {
         let fixed = MultipartForm::with_boundary("X")

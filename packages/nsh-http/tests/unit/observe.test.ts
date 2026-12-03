@@ -1,5 +1,3 @@
-// Observer emit points (behavior row 10): one frozen NetworkEvent per attempt —
-// including each retry attempt — with honest timings, host and path.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
@@ -35,7 +33,6 @@ test("each attempt emits one event with its method, url, host, path, status and 
   await app.waitFor("text:events 3");
   expect(app.shows("text:last-status null")).toBe(true);
   expect(app.shows("text:last-ttfb null")).toBe(true);
-  // The event carries the runtime's message through, classified as a network failure.
   expect(app.shows("text:last-error network failure: Network request failed: connection reset by stub")).toBe(true);
 
   await app.press("id:observe-flaky");

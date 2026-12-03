@@ -1,6 +1,3 @@
-// Scaffold-owned test: pins the frozen NetworkEvent wire shape (`nsh-firebase` consumes
-// it) and that the package's module graph resolves at run time. The core implementation's
-// tests live in the other files of this directory.
 import { expect, test } from "nsh/test";
 import { Monitor, type NetworkEvent } from "../../src";
 

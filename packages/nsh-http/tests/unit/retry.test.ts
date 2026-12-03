@@ -1,6 +1,3 @@
-// Retries (behavior row 5): backoff on the manual clock, deterministic jitter,
-// Retry-After in seconds and as an HTTP-date, idempotent-only, POST never, and
-// never once a request body stream has started.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 

@@ -1,7 +1,3 @@
-//! Behavior row 4: per-client and per-call timeouts, composed with the
-//! caller's cancellation (dropping or cancelling the spawned task) on the
-//! manual clock.
-
 mod common;
 
 use std::sync::{Arc, OnceLock};
@@ -17,7 +13,6 @@ struct Nothing;
 
 static TIMEOUTS: OnceLock<Fixture<Nothing>> = OnceLock::new();
 
-/// The stub answers after 1000 ms on the manual clock.
 fn timeouts_rig() -> common::Rig {
     Fixture::start(
         &TIMEOUTS,
@@ -25,8 +20,6 @@ fn timeouts_rig() -> common::Rig {
             &format!("GET {TEST_BASE}/slow"),
             delayed(json(200, r#"{"ok":true}"#), Duration::from_millis(1_000)),
         )],
-        // The client's deadline: 200 ms. One attempt per call: the taxonomy,
-        // not retries, is the subject.
         |builder| builder.timeout_ms(200).retry(RetryPolicy::off()).build(),
         Nothing,
         |_| Root::of::<TimeoutApp>(),
@@ -52,7 +45,6 @@ fn TimeoutApp() -> impl IntoElement {
             })
         });
 
-        // A per-call deadline shorter than the client's fires first.
         let call = client
             .get_with::<serde_json::Value>("/slow", &CallOptions::new().timeout_ms(50))
             .await;
@@ -64,7 +56,6 @@ fn TimeoutApp() -> impl IntoElement {
             })
         });
 
-        // A per-call deadline longer than the response's delay lets it land.
         let patient = client
             .get_with::<serde_json::Value>("/slow", &CallOptions::new().timeout_ms(5_000))
             .await;
@@ -89,19 +80,14 @@ fn the_deadline_wins_over_a_slow_response_and_a_patient_call_lets_it_land() {
     ));
     assert!(common::shows_containing(&rig.app, "call-deadline timeout"));
     assert!(common::shows_containing(&rig.app, "patient ok"));
-    // Exactly three attempts, one event each.
     let events = rig.events.lock().unwrap();
     assert_eq!(events.len(), 3);
 }
-
-// --- the caller's cancel ------------------------------------------------------
 
 static CANCEL_CLOCK: OnceLock<nsh_engine::Clock> = OnceLock::new();
 static CANCEL_NETWORK: OnceLock<Arc<nsh_testing::StubNetwork>> = OnceLock::new();
 static CANCEL_NOTE: OnceLock<Signal<Vec<String>>> = OnceLock::new();
 
-// A `Spawned` task handle is `Rc`-held on the engine thread, so it lives in a
-// thread_local, not a static.
 thread_local! {
     static CANCEL_TASK: std::cell::RefCell<Option<Spawned<()>>> = const { std::cell::RefCell::new(None) };
 }
@@ -131,11 +117,8 @@ fn cancelling_the_task_stops_a_request_in_flight() {
     config.network = Some(cancel_network());
     let mut app = nsh_testing::Headless::start(config).unwrap();
     app.wait_for("text:leave").unwrap();
-    // Cancel before the clock moves: the response (delay 1000) is not due.
     app.press("text:leave").unwrap();
     app.run_for(Duration::from_millis(2_000)).unwrap();
-    // The cancelled task never answered, even though the clock passed the
-    // stub's delay; the cancel itself is visible.
     assert!(app.shows("abandoned"));
     assert!(!common::shows_containing(&app, "answered"));
 }

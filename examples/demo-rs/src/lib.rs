@@ -1,11 +1,3 @@
-//! The nsh-http demo for Rust apps: fast and slow echo calls with their
-//! observed timings, and three parallel requests on an expired token going
-//! through the provider's single-flight refresh — the echo and auth flows of
-//! `examples/demo-ts` (its query-cancel screen is TS-only). The suite runs
-//! once on mount and reports one line per outcome. `tests/demo.rs` drives it
-//! on stubs, `tests/live.rs` against the real echo server, and `tests/capture`
-//! photographs it on a real target.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -37,10 +29,6 @@ struct TokenOk {
     ok: bool,
 }
 
-/// The echo server's port: `ECHO_PORT`, else the server's `.runtime.json`
-/// (which names the actual port even when the pinned default was taken and
-/// the server fell through the README's 8123..8132 window), else the pinned
-/// default.
 fn echo_port() -> u16 {
     if let Ok(raw) = std::env::var("ECHO_PORT") {
         return raw.parse().expect("ECHO_PORT parses");
@@ -57,9 +45,6 @@ fn echo_port() -> u16 {
     8123
 }
 
-/// Holds `expired` until its refresh lands, then `refreshed` for every later
-/// call. The refresh takes 50 ms on the engine's clock, so concurrent 401s
-/// genuinely overlap it and share one flight.
 struct Gate {
     refreshes: Arc<AtomicUsize>,
 }
@@ -106,8 +91,6 @@ async fn run_suite(lines: Signal<Vec<String>>) {
         Err(error) => lines.update(|all| all.push(format!("slow err {error}"))),
     }
 
-    // Three parallel posts on the expired token: one shared refresh, three
-    // replays. Each call is its own task; the last one out reports.
     let pending = Arc::new(AtomicUsize::new(3));
     let done = Arc::new(AtomicUsize::new(0));
     let failed = Arc::new(AtomicUsize::new(0));
@@ -144,7 +127,6 @@ async fn run_suite(lines: Signal<Vec<String>>) {
     }
 }
 
-/// The application's root component.
 #[component]
 pub fn App() -> impl IntoElement {
     let lines = signal(Vec::<String>::new());
@@ -156,9 +138,6 @@ pub fn App() -> impl IntoElement {
         .content(move || suite_screen(lines))
 }
 
-/// The suite's lines are immutable once pushed, so a row's kind (result,
-/// observed event, or marker) is decided once, from its own text: results
-/// read as foreground body text, events and the marker as muted meta.
 fn suite_screen(lines: Signal<Vec<String>>) -> impl IntoElement {
     view().flex_1().bg(move || theme().background).child(
         view()

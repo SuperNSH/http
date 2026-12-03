@@ -1,5 +1,3 @@
-// Middleware order (behavior row 6): requests flow first to last, responses back
-// last to first, and each middleware's changes reach the ones inside it.
 import { expect, open, test } from "nsh/test";
 import type { App } from "nsh/test";
 
