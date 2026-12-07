@@ -283,8 +283,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p examples/demo/node_modules
-          ln -s "$GITHUB_WORKSPACE/deps/nsh-query/packages/nsh-query" examples/demo/node_modules/nsh-query
-          (cd deps/nsh-query/packages/nsh-query && bun install --ignore-scripts)
+          cp -R deps/nsh-query/packages/nsh-query examples/demo/node_modules/nsh-query
+          (cd examples/demo/node_modules/nsh-query && bun install --ignore-scripts)
       - name: Package
         shell: bash
         working-directory: examples/demo

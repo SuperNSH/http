@@ -11,7 +11,7 @@ This repository holds only directories, `.agents/skills`, `.zcode` and this prom
 
 ## Decide first
 
-Write `docs/decision.md` before writing the library, and base it on experiments you actually ran on 0.4.0, in throwaway apps.
+Write `docs/decisions.md` before writing the library, and base it on experiments you actually ran on 0.4.0, in throwaway apps.
 
 What exists already, to verify:
 
@@ -68,7 +68,7 @@ Say what timing means here. Find out, with an experiment, what `ttfbMs` can be m
 
 Disjoint files:
 
-1. **decision**: the experiments and `docs/decision.md`.
+1. **decision**: the experiments and `docs/decisions.md`.
 2. **rust client**: `crates/nsh-http`.
 3. **ts client**: `packages/nsh-http`.
 4. **monitor**: both versions, and the screen.
@@ -83,7 +83,7 @@ No external service. `tools/echo-server` is a small local server, in Rust or Bun
 
 All of these hold, each with evidence in `docs/STATUS.md`:
 
-1. `docs/decision.md` records each option with a run result, and states the choice and why.
+1. `docs/decisions.md` records each option with a run result, and states the choice and why.
 2. Gates pass for the crate and the package. Rust and TypeScript suites cover the same behavior list, kept in `docs/behavior.md`.
 3. Ten parallel requests with an expired token cause exactly one refresh and all succeed, in a test.
 4. A retry honors `Retry-After` on a manual clock, and a POST does not retry by default.
