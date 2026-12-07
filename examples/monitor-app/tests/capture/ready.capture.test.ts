@@ -16,7 +16,7 @@ test("the ready screen shows live slow and fast calls, slow on top, and captures
   expect(texts.indexOf("/slow?delay=1200")).toBeLessThan(texts.indexOf("/fast"));
   await app.waitUntil(() => app.storage().platform !== undefined);
   try {
-    await app.screenshot(`/Users/hmziq/fo/nsh-http/docs/evidence/monitor/${app.storage().platform}-ready.png`);
+    await app.screenshot(`docs/evidence/monitor/${app.storage().platform}-ready.png`);
   } catch (cause) {
     console.log(`PNG not saved here: ${(cause as Error).message}`);
   }

@@ -19,9 +19,9 @@ unrestricted. Net effect: `capabilities.network` refusal is enforced only on the
 Evidence: `docs/evidence/decision/exp2-rust-fetch-run.txt` (a rust root fetches an undeclared host — 200 — and
 follows a redirect to a host nothing declared, while the TSX app in the same run is refused both ways) and
 `docs/evidence/rust-client/capability-macos-run.txt` (the same negatives on a real macos target). The Rust client
-still classifies refusals (`crates/nsh-http/src/error.rs`) against the engine's exact message, proven in
-`crates/nsh-http/tests/errors.rs`; the refusal demo runs through the TSX path (`packages/nsh-http/tests/live/`,
-`examples/demo-ts`).
+still classifies refusals (`src/error.rs`) against the engine's exact message, proven in
+`tests/errors.rs`; the refusal demo runs through the TSX path (`examples/tsx-app/tests/live/`,
+`examples/demo`).
 
 Workaround in this repo: capability refusal is tested through TSX apps or a real target, never through
 `cargo test` alone, and the demo's Rust live tests document the gap instead of asserting refusal. Upstream fix:
@@ -29,7 +29,7 @@ attach the rust root's `capabilities_json` in the headless runner and pass the a
 
 Status on 0.6.0: fixed. A rust root's `Root::capabilities` / `Root::capabilities_json` (what nsh's generated
 `app_root()` sets from `nsh.json`) is checked by the engine for `fetch`, redirect hops included. Evidence:
-`docs/evidence/rust-client/capability-0.6.0-run.txt` — `crates/nsh-http/tests/errors.rs`
+`docs/evidence/rust-client/capability-0.6.0-run.txt` — `tests/errors.rs`
 (`an_undeclared_host_and_an_undeclared_redirect_hop_are_refused_by_the_engine`, stub network) and
 `tests/live_capability.rs` (real echo server, `#[ignore]`) both get `Error::RefusedByCapability` for an undeclared
 host and for a hop to one; both fail when the declaration is removed. The headless runner still builds a rust
@@ -49,12 +49,12 @@ Evidence: `docs/evidence/examples/abort-runner-gap.md` — the server-side log e
 runners (headless: two `/slow` requests, both `end 200` at full 3002 ms, no `aborted` lines; target: `aborted`
 with no `end`).
 
-Workaround in this repo: the cancellation proof (`examples/demo-ts/tests/live/abort.test.ts`,
-`examples/demo-rs` capture flows) runs on `--target`; on the headless runner it skips loudly and names that
+Workaround in this repo: the cancellation proof (`examples/demo/tests/live/abort.test.ts`,
+`examples/rust-app` capture flows) runs on `--target`; on the headless runner it skips loudly and names that
 command. Upstream fix: `UreqNetwork` should race the fetch future's drop/cancel against the socket and close it.
 
 Status on 0.6.0: NOT fixed headless (corrected; an earlier note here said fixed). Re-run on 0.6.0 (5541637) with the
-echo server up: `nsh test examples/demo-ts/tests/live/abort.test.ts` fails 3 of 3 headless (screen ends on "no · the log
+echo server up: `nsh test examples/demo/tests/live/abort.test.ts` fails 3 of 3 headless (screen ends on "no · the log
 has no aborted request"; the server log shows both `/slow` requests ending 200 at ~3001 ms with no `aborted`), and CI's
 Linux `typescript` job failed the same way on 19e09b9. The same test passes on `--target macos`
 (`docs/evidence/examples/abort-macos-0.6.0.txt`). Upstream's `nsh-engine/src/net.rs` documents that a request blocked
@@ -90,7 +90,7 @@ consistent semantics, not a bug — but an app that wants "replace the query kil
 `queryClient.cancel(prefix)` / `query_client().cancel(prefix)` fires the fetchers' `AbortSignal`s.
 
 Workaround in this repo: the demo's replace button calls `queryClient.cancel(["post"])` before moving to the new
-key (`examples/demo-ts/App.tsx`, QueryScreen), and the wire proof (`examples/demo-ts/tests/live/abort.test.ts`)
+key (`examples/demo/App.tsx`, QueryScreen), and the wire proof (`examples/demo/tests/live/abort.test.ts`)
 asserts the server saw the abort. Upstream fix, if wanted: a `cancelOnReplace` option (default off to keep
 TanStack parity).
 
@@ -114,18 +114,18 @@ scope** also blanks the page (the same import unused renders — a second, small
 
 Consequence here: `nsh-query`'s compiled code imports `lifecycle` (its `refetchOnForeground`/`refetchInterval`
 logic), so **any TSX app that uses nsh-query cannot load under `nsh test --target web` on 0.4.0** —
-`examples/demo-ts` included. The bundler does not split dynamic imports into separately linked chunks, so
+`examples/demo` included. The bundler does not split dynamic imports into separately linked chunks, so
 `await import("nsh-query")` fails the same way at load time and is not a workaround (measured).
 
 Evidence: the harness page's own problem banner captured in
 `docs/evidence/examples/web-missing-lifecycle.png` (taken via `app.screenshot` during the failing capture), plus
 the name-by-name probe results summarized above (raw outputs in `docs/evidence/examples/raw/`, this fix round).
 
-Workaround in this repo: none that keeps nsh-query in the web bundle. `examples/demo-ts`'s capture and live tests
+Workaround in this repo: none that keeps nsh-query in the web bundle. `examples/demo`'s capture and live tests
 detect the never-rendering page (nothing matches `text:/^base /` within 8 s) and skip loudly naming this entry;
 the demo's web capture therefore does not exist on 0.4.0, and the wire proofs run on macos/ios/android.
 Upstream fix: provide `lifecycle` (ideally the full reactive export set) in the test web page's `"nsh"` module,
 as the dev page effectively does.
 
 Status on 0.6.0: fixed. `nsh test --target web` now loads the demo that imports nsh-query and runs the echo,
-query-cancel (server log answers `yes`) and auth flows; captures in `docs/evidence/examples/demo-ts-*-web.png`.
+query-cancel (server log answers `yes`) and auth flows; captures in `docs/evidence/examples/demo-*-web.png`.
