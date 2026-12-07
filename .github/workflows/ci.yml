@@ -196,9 +196,9 @@ jobs:
           exit 1
       - name: Install nsh-query for the demo
         run: |
-          mkdir -p examples/demo/node_modules
-          ln -s "$GITHUB_WORKSPACE/deps/nsh-query" examples/demo/node_modules/nsh-query
-          (cd deps/nsh-query && bun install --ignore-scripts)
+          mkdir -p examples/demo/node_modules/nsh-query
+          cp -R deps/nsh-query/tsx deps/nsh-query/package.json deps/nsh-query/nsh.json examples/demo/node_modules/nsh-query/
+          (cd examples/demo/node_modules/nsh-query && bun install --ignore-scripts)
       - name: examples/tsx-app check, build and test
         working-directory: examples/tsx-app
         run: |
