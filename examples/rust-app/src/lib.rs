@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nsh_base::theme;
@@ -47,18 +47,28 @@ fn echo_port() -> u16 {
 
 struct Gate {
     refreshes: Arc<AtomicUsize>,
+    refreshed: Arc<AtomicBool>,
 }
 
 impl TokenProvider for Gate {
     fn token(&self) -> BoxFuture<Result<String, String>> {
-        Box::pin(async move { Ok("expired".to_owned()) })
+        let refreshed = self.refreshed.clone();
+        Box::pin(async move {
+            Ok(if refreshed.load(Ordering::SeqCst) {
+                "refreshed".to_owned()
+            } else {
+                "expired".to_owned()
+            })
+        })
     }
 
     fn refresh(&self, _expired: &str) -> BoxFuture<Result<String, String>> {
         let refreshes = self.refreshes.clone();
+        let refreshed = self.refreshed.clone();
         Box::pin(async move {
             nsh_core::prelude::timer(Duration::from_millis(50)).await;
             refreshes.fetch_add(1, Ordering::SeqCst);
+            refreshed.store(true, Ordering::SeqCst);
             Ok("refreshed".to_owned())
         })
     }
@@ -72,6 +82,7 @@ async fn run_suite(lines: Signal<Vec<String>>) {
         .retry(nsh_http::RetryPolicy::off())
         .token_provider(Arc::new(Gate {
             refreshes: refreshes.clone(),
+            refreshed: Arc::new(AtomicBool::new(false)),
         }))
         .observe(Arc::new(move |event: &NetworkEvent| {
             lines.update(|all| all.push(format!("event {} {}ms", event.path, event.duration_ms)));
