@@ -5,6 +5,11 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      demo:
+        description: "Also package the demo for every platform, without publishing it"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -16,7 +21,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  LINUX_PACKAGES: dbus dbus-user-session gnome-keyring libgtk-4-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev clang llvm
+  NSH_VERSION: v0.8.1
+  LINUX_PACKAGES: dbus dbus-user-session libgtk-4-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev clang llvm
   ECHO_PORT: "8123"
 
 jobs:
@@ -29,10 +35,9 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt
-      - name: Check the library and both demo crates
-        run: |
-          cargo fmt --all -- --check
-          cargo fmt --manifest-path examples/demo-rs/Cargo.toml -- --check
+      - run: cargo fmt --all -- --check
+      - working-directory: examples/rust-app
+        run: cargo fmt --check
 
   rust:
     name: rust (${{ matrix.os }})
@@ -50,7 +55,7 @@ jobs:
           components: clippy
       - uses: kunobi-ninja/kache-action@ad7317540dcdd71c904f7a60a87b620a0c0e67ed
         with:
-          version: v2.0.0
+          version: v2.1.1
           cache-dir: ${{ runner.temp }}/kache
           manifest-key: rust-${{ matrix.os }}
           cache-key-prefix: kache-rust-${{ matrix.os }}
@@ -74,7 +79,13 @@ jobs:
           cat "$RUNNER_TEMP/echo.log"
           exit 1
       - run: cargo clippy -p nsh-http --all-targets --all-features -- -D warnings
-      - run: cargo test -p nsh-http --all-features --no-fail-fast -- --include-ignored
+      - name: Test
+        run: cargo test -p nsh-http --all-features --no-fail-fast -- --include-ignored
+      - name: The Rust example, checked and tested
+        working-directory: examples/rust-app
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --no-fail-fast -- --include-ignored
 
   package:
     runs-on: ubuntu-latest
@@ -84,49 +95,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
           toolchain: stable
-      - run: scripts/publish-crates.sh verify
-
-  demo-rs:
-    name: demo-rs tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-        with:
-          toolchain: stable
-          components: clippy
       - uses: kunobi-ninja/kache-action@ad7317540dcdd71c904f7a60a87b620a0c0e67ed
         with:
-          version: v2.0.0
+          version: v2.1.1
           cache-dir: ${{ runner.temp }}/kache
-          manifest-key: demo-rs-tests-${{ matrix.os }}
-          cache-key-prefix: kache-demo-rs-tests-${{ matrix.os }}
+          manifest-key: package
+          cache-key-prefix: kache-package
           save-cache: ${{ github.ref == 'refs/heads/master' }}
           pr-comment: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       - name: Install Linux packages
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
-      - name: Start the echo server
-        shell: bash
+      - run: scripts/publish-crates.sh verify
+      - name: Install NSH
         run: |
-          (cd tools/echo-server && nohup bun run src/server.ts > "$RUNNER_TEMP/echo.log" 2>&1 &)
-          for _ in $(seq 1 60); do
-            if curl -sf "http://127.0.0.1:$ECHO_PORT/health" > /dev/null; then
-              cat tools/echo-server/.runtime.json
-              exit 0
-            fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/echo.log"
-          exit 1
-      - run: cargo clippy --manifest-path examples/demo-rs/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path examples/demo-rs/Cargo.toml --no-fail-fast -- --include-ignored
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: scripts/check-nsh-add.sh
 
   cross-check:
     name: check (${{ matrix.target }})
@@ -149,7 +134,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: kunobi-ninja/kache-action@ad7317540dcdd71c904f7a60a87b620a0c0e67ed
         with:
-          version: v2.0.0
+          version: v2.1.1
           cache-dir: ${{ runner.temp }}/kache
           manifest-key: check-${{ matrix.target }}
           cache-key-prefix: kache-check-${{ matrix.target }}
@@ -166,7 +151,7 @@ jobs:
 
   typescript:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -174,10 +159,21 @@ jobs:
           repository: SuperNSH/query
           path: deps/nsh-query
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      - uses: kunobi-ninja/kache-action@ad7317540dcdd71c904f7a60a87b620a0c0e67ed
+        with:
+          version: v2.1.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: typescript
+          cache-key-prefix: kache-typescript
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Install Linux packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install NSH
-        env:
-          NSH_VERSION: v0.8.0
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
@@ -197,82 +193,82 @@ jobs:
           done
           cat "$RUNNER_TEMP/echo.log"
           exit 1
-      - name: Link the packages into the examples
+      - name: Install nsh-query for the demo
         run: |
-          mkdir -p examples/demo-ts/node_modules examples/monitor-app/node_modules
-          ln -s "$GITHUB_WORKSPACE/packages/nsh-http" examples/demo-ts/node_modules/nsh-http
-          ln -s "$GITHUB_WORKSPACE/packages/nsh-http" examples/monitor-app/node_modules/nsh-http
-          ln -s "$GITHUB_WORKSPACE/deps/nsh-query/packages/nsh-query" examples/demo-ts/node_modules/nsh-query
-          # The TanStack-based package depends on @tanstack/query-*; install them into the package's own node_modules.
+          mkdir -p examples/demo/node_modules
+          ln -s "$GITHUB_WORKSPACE/deps/nsh-query/packages/nsh-query" examples/demo/node_modules/nsh-query
           (cd deps/nsh-query/packages/nsh-query && bun install --ignore-scripts)
-      - name: packages/nsh-http check, build and test
-        working-directory: packages/nsh-http
+      - name: examples/tsx-app check, build and test
+        working-directory: examples/tsx-app
+        run: |
+          nsh check
+          nsh build 2>&1 | tee build.log
+          ! grep -i warn build.log | grep -v 'without a doc comment'
+          nsh test
+      - name: examples/demo check, build and test
+        working-directory: examples/demo
         run: |
           nsh check
           nsh build 2>&1 | tee build.log
           ! grep -i warn build.log | grep -v 'without a doc comment'
           nsh test
       - name: examples/monitor-app check, build and test
+        working-directory: examples/monitor-app
         run: |
-          nsh check examples/monitor-app
-          nsh build examples/monitor-app 2>&1 | tee monitor-build.log
-          ! grep -i warn monitor-build.log | grep -v 'without a doc comment'
-          nsh test examples/monitor-app
-      - name: examples/demo-ts check, build and test
-        run: |
-          nsh check examples/demo-ts
-          nsh build examples/demo-ts 2>&1 | tee demo-ts-build.log
-          ! grep -i warn demo-ts-build.log | grep -v 'without a doc comment'
-          nsh test examples/demo-ts
+          nsh check
+          nsh build 2>&1 | tee build.log
+          ! grep -i warn build.log | grep -v 'without a doc comment'
+          nsh test
 
   demo:
-    name: demo ${{ matrix.demo }} (${{ matrix.target }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    needs: [format, rust, demo-rs, cross-check, typescript]
+    name: demo (${{ matrix.name }})
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || inputs.demo
+    needs: [format, rust, package, cross-check, typescript]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        demo: [demo-rs, demo-ts, monitor-app]
-        target: [macos, ios-simulator, linux, android, web, windows]
         include:
-          - { target: macos, os: macos-latest }
-          - { target: ios-simulator, os: macos-latest }
-          - { target: linux, os: ubuntu-latest }
-          - { target: android, os: ubuntu-latest }
-          - { target: web, os: ubuntu-latest }
-          - { target: windows, os: windows-latest }
+          - { os: macos-latest, target: macos, name: macos-arm64 }
+          - { os: macos-15-intel, target: macos, name: macos-x86_64 }
+          - { os: ubuntu-latest, target: linux, name: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: linux, name: linux-arm64 }
+          - { os: windows-latest, target: windows, name: windows-x86_64 }
+          - { os: windows-11-arm, target: windows, name: windows-arm64 }
+          - { os: macos-latest, target: ios-simulator, name: ios-simulator }
+          - { os: ubuntu-latest, target: android, name: android }
+          - { os: ubuntu-latest, target: web, name: web }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          repository: SuperNSH/query
+          path: deps/nsh-query
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
-        if: matrix.demo == 'demo-rs'
         with:
           toolchain: stable
           targets: ${{ matrix.target == 'android' && 'aarch64-linux-android' || matrix.target == 'web' && 'wasm32-unknown-unknown' || matrix.target == 'ios-simulator' && 'aarch64-apple-ios-sim' || '' }}
       - uses: kunobi-ninja/kache-action@ad7317540dcdd71c904f7a60a87b620a0c0e67ed
-        if: matrix.demo == 'demo-rs'
         with:
-          version: v2.0.0
+          version: v2.1.1
           cache-dir: ${{ runner.temp }}/kache
-          manifest-key: demo-rs-${{ matrix.target }}
-          cache-key-prefix: kache-demo-rs-${{ matrix.target }}
+          manifest-key: demo-${{ matrix.name }}
+          cache-key-prefix: kache-demo-${{ matrix.name }}
           save-cache: ${{ github.ref == 'refs/heads/master' }}
           pr-comment: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
       - name: Install the wasm-bindgen CLI that NSH's web runtime needs
         if: matrix.target == 'web'
         uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2
         with:
           tool: wasm-bindgen@0.2.129
       - name: Install Linux packages
-        if: runner.os == 'Linux' && matrix.demo == 'demo-rs'
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install NSH
         if: runner.os != 'Windows'
-        env:
-          NSH_VERSION: v0.8.0
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
@@ -280,57 +276,28 @@ jobs:
       - name: Install NSH
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          NSH_VERSION: v0.8.0
         run: |
           irm https://nsh.dev/install.ps1 | iex
           "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-      - name: Build NSH's crates from the v0.8.0 source for the iOS package
-        if: matrix.demo == 'demo-rs' && matrix.target == 'ios-simulator'
-        run: |
-          git clone --quiet --depth 1 --branch v0.8.0 https://github.com/longbridge/nsh "$RUNNER_TEMP/nsh-src"
-          mkdir -p examples/demo-rs/.cargo
-          {
-            echo "[patch.crates-io]"
-            for crate in "$RUNNER_TEMP"/nsh-src/crates/nsh-*; do
-              echo "$(basename "$crate") = { path = \"$crate\" }"
-            done
-          } > examples/demo-rs/.cargo/config.toml
-      - name: Check out nsh-query for demo-ts
-        if: matrix.demo == 'demo-ts'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: SuperNSH/query
-          path: deps/nsh-query
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        if: matrix.demo != 'demo-rs'
-      - name: Link the packages into the app
-        if: matrix.demo == 'demo-ts' || matrix.demo == 'monitor-app'
+      - name: Install nsh-query for the demo
         shell: bash
         run: |
-          mkdir -p "examples/${{ matrix.demo }}/node_modules"
-          cp -R packages/nsh-http "examples/${{ matrix.demo }}/node_modules/nsh-http"
-          if [ "${{ matrix.demo }}" = demo-ts ]; then
-            cp -R deps/nsh-query/packages/nsh-query examples/demo-ts/node_modules/nsh-query
-            # The TanStack-based package depends on @tanstack/query-*; install them into the package's own node_modules.
-            (cd examples/demo-ts/node_modules/nsh-query && bun install --ignore-scripts)
-          fi
+          mkdir -p examples/demo/node_modules
+          ln -s "$GITHUB_WORKSPACE/deps/nsh-query/packages/nsh-query" examples/demo/node_modules/nsh-query
+          (cd deps/nsh-query/packages/nsh-query && bun install --ignore-scripts)
       - name: Package
         shell: bash
-        working-directory: examples/${{ matrix.demo }}
+        working-directory: examples/demo
         run: |
           abi=""
-          entry="."
           [ "${{ matrix.target }}" = android ] && abi="--abi arm64-v8a"
-          [ "${{ matrix.demo }}" = demo-ts ] && entry="App.tsx"
-          nsh package "$entry" --target ${{ matrix.target }} $abi --app-version 0.1.0 --build ${{ github.run_number }} --out "$RUNNER_TEMP/out"
+          nsh package App.tsx --target ${{ matrix.target }} $abi --app-version 0.1.0 --build ${{ github.run_number }} --out "$RUNNER_TEMP/out"
       - name: Name the build
         shell: bash
         run: |
           mkdir -p dist
           cd "$RUNNER_TEMP/out"
-          name="nsh-http-${{ matrix.demo }}-${{ matrix.target }}"
+          name="http-demo-${{ matrix.name }}"
           case "${{ matrix.target }}" in
             android) cp ./*.apk "$GITHUB_WORKSPACE/dist/$name.apk" ;;
             linux) cp ./*.tar.gz "$GITHUB_WORKSPACE/dist/$name.tar.gz" ;;
@@ -341,13 +308,13 @@ jobs:
           ls -la "$GITHUB_WORKSPACE/dist"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: nsh-http-${{ matrix.demo }}-${{ matrix.target }}
+          name: demo-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 
   publish:
     name: publish the latest build
-    needs: [format, rust, demo-rs, cross-check, typescript, demo]
+    needs: [format, rust, package, cross-check, typescript, demo]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -359,6 +326,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          pattern: demo-*
           path: dist
           merge-multiple: true
       - name: Replace the latest release
@@ -366,6 +334,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          test "$(ls dist | wc -l)" -eq 9 || { echo "expected nine demo builds in dist:"; ls -la dist; exit 1; }
           gh release delete latest --repo "$REPO" --cleanup-tag --yes || true
           gh release create latest dist/* --repo "$REPO" --target "$GITHUB_SHA" --latest \
             --title "Latest build" \
@@ -373,7 +342,7 @@ jobs:
 
   pages:
     name: deploy the web demo to Pages
-    needs: demo
+    needs: [format, rust, package, cross-check, typescript, demo]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -382,29 +351,34 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     concurrency:
       group: pages
       cancel-in-progress: true
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: nsh-http-demo-ts-web
+          name: demo-web
           path: dist
       - name: Unpack the web build
         run: |
           # NSH packages the web build inside a directory named after the app; the site root is its contents.
-          # NSH's web build uses relative asset paths, so it serves from https://supernsh.github.io/nsh-http/.
           mkdir -p "$RUNNER_TEMP/site"
-          tar -xzf dist/nsh-http-demo-ts-web.tar.gz -C "$RUNNER_TEMP/site"
-          if [ ! -f "$RUNNER_TEMP/site/index.html" ] && [ "$(ls -A "$RUNNER_TEMP/site" | wc -l)" = 1 ]; then
-            sub="$(ls -A "$RUNNER_TEMP/site")"
-            mv "$RUNNER_TEMP/site/$sub"/* "$RUNNER_TEMP/site/" && rmdir "$RUNNER_TEMP/site/$sub"
-          fi
-          test -f "$RUNNER_TEMP/site/index.html"
+          tar -xzf dist/http-demo-web.tar.gz -C "$RUNNER_TEMP/site" --strip-components=1
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/site
       - id: deployment
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
