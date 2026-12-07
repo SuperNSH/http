@@ -530,7 +530,7 @@ impl<F: Future + Unpin> Future for Timed<F> {
 
 fn stream_unsupported() -> Error {
     Error::Network {
-        message: "the Rust transport cannot stream a request body on 0.6.0 (docs/decisions.md, experiment 2): send bytes instead".to_owned(),
+        message: "the Rust transport cannot stream a request body (docs/decisions.md, experiment 2): send bytes instead".to_owned(),
     }
 }
 

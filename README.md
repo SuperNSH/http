@@ -19,8 +19,10 @@ What it does:
 - Refreshes an expired token once for any number of parallel 401s and replays them all.
 - Monitors attempts with a ring buffer, per-host and per-path aggregates, secret redaction, sampling
   and a frozen `NetworkEvent` shape.
-- Streams response bodies, download progress, streamed request bodies and SSE from TSX. The Rust
-  transport resolves with the whole body, so those are TSX-only and Rust records `ttfbMs: null`.
+- Streams response bodies, download progress, streamed request bodies and SSE from TSX as they
+  arrive. The Rust transport resolves with the whole body: its download and upload helpers report
+  once at the end, and its SSE reader reconnects only after a response completes. Rust records
+  `ttfbMs: null`.
 
 [docs/behavior.md](docs/behavior.md) is the canonical list, one row per behavior with the Rust and
 TypeScript test that covers it. [docs/parity.md](docs/parity.md) maps the two APIs.
@@ -160,8 +162,10 @@ From a checkout instead, add a path dependency in the app's `nsh.json`:
 | Timeouts and cancellation | yes | yes |
 | ETag and Cache-Control helpers | yes | yes |
 | Observer and monitor | yes | yes |
-| Multipart and streamed uploads | yes | yes |
-| Response streaming, download progress, SSE | no | yes |
+| Multipart and whole-body uploads | yes | yes |
+| SSE parsing and reconnect over a completed body | yes | yes |
+| Response streaming, streamed request bodies, live SSE | no | yes |
+| Download progress | one report at the end | incremental |
 | `ttfbMs` in monitor events | `null` | measured at response headers |
 
 The crate compiles for macOS, iOS, the iOS simulator, Android and wasm32 in CI; the demo packages for

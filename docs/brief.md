@@ -30,7 +30,8 @@ The measured comparison is in [decisions.md](decisions.md). Raw runs are under
   stream never retries.
 - Ten parallel 401s share one token refresh and all replay with the fresh token.
 - The Rust transport resolves with the whole body, so `ttfbMs` is `null` there; TSX measures it at
-  response headers. Streaming and SSE are TSX-only.
+  response headers. Live streaming and live SSE are TSX-only; Rust's download helper reports once
+  at the end and its SSE reader sees a completed body.
 - Live tests need the local echo server (`tools/echo-server`) and never an external service.
 
 ## Research status
