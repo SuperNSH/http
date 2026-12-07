@@ -1,5 +1,8 @@
 # Build nsh-http
 
+> Historical brief. It predates the unified root layout: the crate now lives at the repository root
+> and the TypeScript modules under `tsx/`; paths below are the layout the build originally used.
+
 ## Goal
 
 Decide, with evidence, what an NSH app should use to make HTTP requests from Rust and from TypeScript, then build the smallest library that gives apps a real client on top of it: base URLs, JSON and typed decoding, timeouts, retries, middleware, token refresh, uploads, streaming and SSE, cancellation, mocks, and network monitoring that shows which calls take what time.

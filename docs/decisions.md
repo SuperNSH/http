@@ -1,8 +1,7 @@
 # Decision: HTTP transport for nsh-http on nsh 0.4.0
 
-Every claim here comes from a run on installed `nsh` 0.4.0 (e626a8d) in the
-throwaway apps under `scratch/decision/`, against a local server
-(`scratch/decision/server.ts`). Raw outputs live in
+Every claim here comes from a run on installed `nsh` 0.4.0 (e626a8d) in
+throwaway experiment apps, since removed, against a local server. Raw outputs live in
 `docs/evidence/decision/`; source citations point at the reference checkout
 `~/fo/.refs/nsh-v0.4.0`, which is exactly what Homebrew installed.
 
@@ -219,7 +218,7 @@ The decision stands. What changed on 0.6.0, from runs in this repository:
 
 - Rust roots are capability-checked. `Root::capabilities_json` (set by nsh's generated `app_root()` from
   `nsh.json`) makes the engine refuse `fetch` to an undeclared host and to an undeclared redirect hop;
-  `crates/nsh-http/tests/errors.rs` and `tests/live_capability.rs` prove it, output in
+  `tests/errors.rs` and `tests/live_capability.rs` prove it, output in
   `docs/evidence/rust-client/capability-0.6.0-run.txt`. Experiment 3b's "unrestricted" result no longer holds,
   and it strengthens the choice: only the platform fetch goes through that check.
 - Rust `fetch` re-measured on 0.6.0 against the echo server, headless and on `--target macos`
