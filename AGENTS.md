@@ -16,13 +16,14 @@ Hard rules for humans and coding agents in this repo.
 
 ## HTTP invariants
 
-- The Rust client and the TSX client cover the same rows in `docs/behavior.md`. Add or change a row
-  on both sides, with a named test on both sides.
+- The Rust client and the TSX client cover the same rows in `docs/behavior.md`, except row 15
+  (`nsh-query` is TSX-only). Add or change a row on both sides, with a named test on both sides.
 - The platform fetch is the only transport. Direct HTTP crates bypass `capabilities.network`, NSH's
   stub network and the manual clock; npm clients only add weight over `fetch`.
 - A capability refusal is `refused`, distinct from `network`, on direct calls and redirect hops.
-- Streaming, download progress and SSE are TSX-only. The Rust transport resolves with the whole body;
-  Rust monitor events record `ttfbMs: null`. Do not claim otherwise.
+- Incremental streaming, incremental download progress and live SSE are TSX-only. The Rust transport
+  resolves with the whole body; `streaming::download`/`upload` report once at the end and
+  `sse::EventSource` reads a completed body. Rust monitor events record `ttfbMs: null`.
 - Live tests use `tools/echo-server` only, never an external service. They are opt-in: Rust tests
   carry `#[ignore]` and run with `-- --ignored`; TypeScript live files skip loudly when the server
   is down.

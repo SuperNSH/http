@@ -1,8 +1,9 @@
 # Behavior
 
 The canonical behavior list for nsh-http. The Rust crate (`src/`) and the
-TypeScript package (`tsx/`, tested in `examples/tsx-app`) cover every row, one test per row in the file
-named below; the two suites stay 1:1. Rows 15-16 run against the local echo server
+TypeScript package (`tsx/`, tested in `examples/tsx-app`) cover every row, one test per row in the
+file named below; the one exception is row 15, which exercises `nsh-query` from TSX only. Rows
+15-16 run against the local echo server
 (`tools/echo-server`): Rust live files carry `#[ignore]`, read the port from
 `tools/echo-server/.runtime.json` and fail loudly when it is missing, and run with
 `cargo test -- --ignored` while the server is up; TypeScript live files log a `SKIP (live):` line
@@ -36,5 +37,5 @@ Predetermined test file names:
 | 12 | Redaction of secrets in URLs and headers by default; a sampling option; a standalone instrumented fetch. | `tests/monitor.rs` | `examples/tsx-app/tests/unit/monitor.test.ts` | monitor |
 | 13 | Multipart upload; streaming request bodies; streaming response bodies; download progress where the runtime gives it; upload progress with the honest limit documented. | `tests/streaming.rs`, `tests/multipart.rs` | `examples/tsx-app/tests/unit/streaming.test.ts`, `examples/tsx-app/tests/unit/upload.test.ts` | streaming |
 | 14 | SSE with reconnect and `Last-Event-ID`. | `tests/sse.rs` | `examples/tsx-app/tests/unit/sse.test.ts` | streaming |
-| 15 | nsh-query integration: query cancellation flows to the request; the local server's log proves it (live). | `tests/live_streams.rs` | `examples/demo/tests/live/` | examples-and-docs |
+| 15 | nsh-query integration: query cancellation flows to the request; the local server's log proves it (live). | — (TSX only; the Rust client has no nsh-query integration) | `examples/demo/tests/live/` | examples-and-docs |
 | 16 | A request the app's `capabilities.network` does not allow is refused through the client as refused-by-capability, including on a redirect hop (live). | `tests/live_capability.rs` | `examples/tsx-app/tests/live/capability.test.ts` | rust+ts core |

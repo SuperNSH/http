@@ -191,11 +191,12 @@ would sit under nsh-http's middleware, not replace it.
   The Rust `HttpRequest` has no per-call timeout field — timeouts come from
   cancelling the task (`Spawned::cancel` / owner death), which the client
   implements as a race between the fetch and a timer on the manual clock.
-- Streaming is TSX-only: response streams, streamed request bodies
-  (`duplex: "half"`), download progress and SSE-with-reconnect are
-  implemented on the TS side; the Rust side documents that a response
-  arrives whole and SSE resolves only when the server closes. The Rust mock
-  adapter and middleware never promise incremental bodies.
+- Live streaming is TSX-only: response streams, streamed request bodies
+  (`duplex: "half"`), incremental download progress and live SSE-with-reconnect
+  are implemented on the TS side; the Rust side receives the whole body, its
+  download and upload helpers report once, and its SSE reader reconnects only
+  after the server closes. The Rust mock adapter and middleware never promise
+  incremental bodies.
 - Errors: TS maps `TypeError` ("Network request failed: ..." / DOMException
   `AbortError` code 20 / `TimeoutError` code 23) and `ERR_ACCESS_DENIED`
   (`permission: "network"`) into the taxonomy, refused-by-capability

@@ -20,8 +20,8 @@ provable in both suites.
   TSX at response headers and is `null` from Rust, whose transport resolves with the whole body.
   Secrets in URLs and headers are redacted by default.
 - **Both languages tested.** Rust integration tests live in `tests/`; TSX unit and live tests live in
-  `examples/tsx-app/tests/`. Live tests are opt-in: Rust carries `#[ignore]`, TypeScript files skip
-  loudly without the echo server.
+  `examples/tsx-app/tests/`. The `nsh-query` integration is TSX-only. Live tests are opt-in: Rust
+  carries `#[ignore]`, TypeScript files skip loudly without the echo server.
 
 ## Gates
 
