@@ -157,6 +157,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: SuperNSH/query
+          ref: 3e155e51f62776aeb42a85d4bd44b0a6f88f5416
           path: deps/nsh-query
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
@@ -196,8 +197,8 @@ jobs:
       - name: Install nsh-query for the demo
         run: |
           mkdir -p examples/demo/node_modules
-          ln -s "$GITHUB_WORKSPACE/deps/nsh-query/packages/nsh-query" examples/demo/node_modules/nsh-query
-          (cd deps/nsh-query/packages/nsh-query && bun install --ignore-scripts)
+          ln -s "$GITHUB_WORKSPACE/deps/nsh-query" examples/demo/node_modules/nsh-query
+          (cd deps/nsh-query && bun install --ignore-scripts)
       - name: examples/tsx-app check, build and test
         working-directory: examples/tsx-app
         run: |
@@ -244,6 +245,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: SuperNSH/query
+          ref: 3e155e51f62776aeb42a85d4bd44b0a6f88f5416
           path: deps/nsh-query
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
@@ -282,8 +284,8 @@ jobs:
       - name: Install nsh-query for the demo
         shell: bash
         run: |
-          mkdir -p examples/demo/node_modules
-          cp -R deps/nsh-query/packages/nsh-query examples/demo/node_modules/nsh-query
+          mkdir -p examples/demo/node_modules/nsh-query
+          cp -R deps/nsh-query/tsx deps/nsh-query/package.json deps/nsh-query/nsh.json examples/demo/node_modules/nsh-query/
           (cd examples/demo/node_modules/nsh-query && bun install --ignore-scripts)
       - name: Package
         shell: bash
