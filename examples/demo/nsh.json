@@ -1,0 +1,22 @@
+{
+  "name": "nsh-http demo",
+  "id": "dev.supernsh.http.demo",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "theme": "theme.json",
+  "capabilities": {
+    "network": {
+      "hosts": [
+        "127.0.0.1",
+        "localhost",
+        "10.0.2.2"
+      ]
+    }
+  },
+  "dependencies": {
+    "nsh-http": {
+      "path": "../.."
+    }
+  }
+}

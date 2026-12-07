@@ -1,0 +1,16 @@
+{
+  "name": "nsh-http rust",
+  "id": "dev.supernsh.http.rust",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "capabilities": {
+    "windows": true,
+    "network": {
+      "hosts": [
+        "127.0.0.1"
+      ]
+    }
+  }
+}
