@@ -1,7 +1,7 @@
 [package]
 name = "nsh-http"
 description = "HTTP client for Native Shell apps in Rust and TSX: typed JSON, timeouts, retries, middleware, token refresh, streaming and network monitoring"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/SuperNSH/http"
