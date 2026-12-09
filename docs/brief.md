@@ -37,4 +37,4 @@ The measured comparison is in [decisions.md](decisions.md). Raw runs are under
 ## Research status
 
 The transport decision was measured on NSH 0.4.0 and re-measured on 0.6.0; the library now requires
-NSH 0.8.1. [STATUS.md](STATUS.md) keeps the evidence and the unverified items.
+NSH 0.9.0. [STATUS.md](STATUS.md) keeps the evidence and the unverified items.
