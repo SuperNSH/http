@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.0] - 2026-12-19
+
+- Require NSH 0.10.1.
+
 ## [0.2.0] - 2026-12-09
 
 - Unified root layout: the Rust crate is at the repository root, the TypeScript modules are in
