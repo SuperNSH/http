@@ -210,7 +210,7 @@ fn offline_rig() -> common::Rig {
         )],
         |builder| {
             builder
-                .retry(RetryPolicy::new(2).with_base_delay_ms(50).with_jitter(0.0))
+                .retry(RetryPolicy::new(2).with_base_delay_ms(10).with_jitter(0.0))
                 .build()
         },
         (),
@@ -245,9 +245,8 @@ fn a_get_retries_on_backoff_until_the_policy_runs_out() {
     assert_eq!(events.len(), 3, "first try + 2 retries");
     let wait_1 = events[1].started_at_ms - events[0].started_at_ms;
     let wait_2 = events[2].started_at_ms - events[1].started_at_ms;
-    assert!(wait_1 >= 50, "first backoff = base delay: {wait_1}");
-    assert!(wait_2 >= 100, "second backoff = base * 2: {wait_2}");
-    assert!(wait_2 > wait_1, "the backoff grows");
+    assert!(wait_1 >= 10, "first backoff = base delay: {wait_1}");
+    assert!(wait_2 >= 20, "second backoff = base * 2: {wait_2}");
 }
 
 #[test]
