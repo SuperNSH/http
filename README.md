@@ -41,7 +41,7 @@ In a TSX app:
 nsh add nsh-http
 ```
 
-Both need NSH 0.10.1 or later. `nsh add` installs the crate as an nshm, so a TSX app builds
+Both need NSH 0.11.0 or later. `nsh add` installs the crate as an nshm, so a TSX app builds
 its Rust module too. The TSX imports are `nsh-http`; there are no subpath exports.
 
 ## Try the demo
