@@ -74,7 +74,7 @@ The demo needs the local echo server (`tools/echo-server`); its port contract is
 
 ```toml
 [dependencies]
-nsh-http = "0.3"
+nsh-http = "0.4"
 ```
 
 ```rust
