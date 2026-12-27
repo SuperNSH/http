@@ -12,7 +12,7 @@ use nsh_http::{
     BoxFuture, CallOptions, ConditionalGet, Error, HttpClient, RetryPolicy, TokenProvider,
     Transport, parse_retry_after,
 };
-use nsh_testing::{Headless, StubNetwork};
+use nsh_testing::{Headless, StubNetwork, StubRoute};
 
 struct Scripted<F>(F);
 
@@ -59,7 +59,9 @@ where
 fn start(root: Root) -> Headless {
     let mut config = EngineConfig::new(root);
     config.clock = common::manual_clock();
-    config.network = Some(Arc::new(StubNetwork::new(Vec::new())));
+    config.network = Some(Arc::new(
+        StubNetwork::new(Vec::<(String, StubRoute)>::new()),
+    ));
     Headless::start(config).unwrap()
 }
 
