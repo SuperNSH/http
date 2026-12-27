@@ -63,10 +63,18 @@ fn start(root: Root) -> Headless {
     Headless::start(config).unwrap()
 }
 
+fn texts(app: &Headless) -> Vec<String> {
+    app.screen()
+        .texts()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
 fn finished(app: &mut Headless, within: Duration) -> Vec<String> {
     app.fast_forward(within).unwrap();
     app.wait_for("text:done").unwrap();
-    app.screen().texts()
+    texts(app)
 }
 
 fn line(texts: &[String], wanted: &str) {
@@ -84,7 +92,9 @@ macro_rules! scenario {
             let done = scenario.done;
             let $lines = scenario.lines;
             spawn(async move {
-                $body
+                {
+                    $body
+                }
                 done.set(true);
             });
             scenario.view()
@@ -158,6 +168,26 @@ fn an_event_stream_that_never_completes_ends_with_an_error() {
     let mut app = start(Root::of::<SilentStream>());
     let texts = finished(&mut app, Duration::from_secs(120));
     line(&texts, "ended true");
+}
+
+scenario!(IdleOff, |lines| {
+    let client = scripted(|_| silent()).without_timeout().build();
+    let source = EventSource::new(client, "/sse").with_idle_timeout(Duration::ZERO);
+    let token = source.token();
+    let listening = spawn(source.listen(|_| {}));
+    timer(Duration::from_secs(600)).await;
+    token.cancel();
+    say(
+        lines,
+        format!("open until closed {}", listening.await.is_ok()),
+    );
+});
+
+#[test]
+fn a_zero_idle_timeout_leaves_a_silent_stream_open() {
+    let mut app = start(Root::of::<IdleOff>());
+    let texts = finished(&mut app, Duration::from_secs(601));
+    line(&texts, "open until closed true");
 }
 
 scenario!(SharedToken, |lines| {
@@ -239,7 +269,7 @@ fn a_retry_line_in_a_block_without_data_sets_the_reconnect_delay() {
     let mut app = start(Root::of::<RetryLineAlone>());
     app.run_for(Duration::from_secs(5)).unwrap();
     app.wait_for("text:done").unwrap();
-    let texts = app.screen().texts();
+    let texts = texts(&app);
     line(&texts, "early 1");
     line(&texts, "late 2");
 }
@@ -353,7 +383,7 @@ fn raw_requests_and_path_params_are_sent_as_given() {
 
 scenario!(StatusEvent, |lines| {
     let client = scripted(|_| ready(answer(404, &[], "gone")))
-        .observe(Arc::new(move |event| {
+        .observe(Arc::new(move |event: &nsh_http::NetworkEvent| {
             say(
                 lines,
                 format!("error {}", event.error.clone().unwrap_or_default()),

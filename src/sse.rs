@@ -52,7 +52,7 @@ impl SseParser {
         self.last_id.as_deref()
     }
 
-    pub fn retry(&self) -> Option<Duration> {
+    pub fn server_retry(&self) -> Option<Duration> {
         self.server_retry
     }
 
@@ -337,7 +337,7 @@ impl EventSource {
 
     #[must_use]
     pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
-        self.idle_timeout = idle_timeout.max(Duration::from_millis(1));
+        self.idle_timeout = idle_timeout;
         self
     }
 
@@ -385,7 +385,8 @@ impl EventSource {
                 None => return Ok(()),
                 Some(Err(status @ Error::HttpStatus { .. })) => return Err(status),
                 Some(Err(Error::Timeout))
-                    if nsh_core::time::now().duration_since(asked_at) >= self.idle_timeout =>
+                    if !self.idle_timeout.is_zero()
+                        && nsh_core::time::now().duration_since(asked_at) >= self.idle_timeout =>
                 {
                     return Err(self.unfinished());
                 }
@@ -423,7 +424,7 @@ impl EventSource {
                 on_event(event);
             }
             last_id = parser.last_id().map(str::to_owned);
-            server_retry = parser.retry().or(server_retry);
+            server_retry = parser.server_retry().or(server_retry);
             let delay = self.backoff.delay(1, server_retry);
             if until_cancelled(timer(delay), &self.token).await.is_none() {
                 return Ok(());
