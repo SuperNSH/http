@@ -1,0 +1,128 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "http",
+  "name": "nsh-http",
+  "shortName": "HTTP",
+  "tagline": "Typed HTTP client and network monitor for Native Shell apps in Rust and TSX.",
+  "surface": "Rust + TSX",
+  "install": {
+    "tsx": "nsh add nsh-http",
+    "rust": "cargo add nsh-http && cargo add serde --features derive"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Linux",
+    "Web"
+  ],
+  "features": [
+    {
+      "title": "Six error cases",
+      "body": "Failures are network, timeout, cancelled, refused, HTTP status or decode, in both languages."
+    },
+    {
+      "title": "One token refresh",
+      "body": "Parallel 401 responses share a single refresh, then replay."
+    },
+    {
+      "title": "Retries you can control",
+      "body": "Idempotent methods retry with backoff and jitter and honor Retry-After. Rust retries by default; TSX when you set a policy."
+    },
+    {
+      "title": "Network monitor",
+      "body": "A ring buffer of request events with per-host and per-path stats and secret redaction."
+    },
+    {
+      "title": "Mock transports",
+      "body": "MockTransport in Rust and mockTransport in TSX answer requests without a server."
+    },
+    {
+      "title": "Live streaming in TSX",
+      "body": "Response streaming, download progress and SSE arrive incrementally in TSX. Rust gets the whole body at once."
+    }
+  ],
+  "examples": [
+    {
+      "label": "TSX",
+      "file": "snippets/hero.tsx",
+      "displayFile": "src/todos.tsx",
+      "lang": "typescript"
+    },
+    {
+      "label": "Rust",
+      "file": "snippets/hero.rs",
+      "displayFile": "src/todos.rs",
+      "lang": "rust"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/requests-and-errors",
+          "file": "guides/requests-and-errors.md",
+          "title": "Requests, errors and retries",
+          "lang": "both"
+        },
+        {
+          "slug": "guides/auth-middleware-testing",
+          "file": "guides/auth-middleware-testing.md",
+          "title": "Auth, middleware and mocks",
+          "lang": "both"
+        },
+        {
+          "slug": "guides/streaming-and-uploads",
+          "file": "guides/streaming-and-uploads.md",
+          "title": "SSE, downloads and uploads",
+          "lang": "both"
+        },
+        {
+          "slug": "guides/monitoring",
+          "file": "guides/monitoring.md",
+          "title": "Network monitoring",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Load and add todos",
+          "lang": "tsx"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-tsx",
+          "file": "api/rust-and-tsx.md",
+          "title": "Rust & TSX API",
+          "lang": "both"
+        }
+      ]
+    }
+  ]
+}
