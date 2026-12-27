@@ -17,7 +17,7 @@ function siteRoot(dir: string): string {
 const root = siteRoot(packaged);
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: 4173,
+  port: 0,
   async fetch(request) {
     const path = normalize(decodeURIComponent(new URL(request.url).pathname));
     const file = Bun.file(join(root, path === "/" ? "index.html" : path));
@@ -25,6 +25,7 @@ const server = Bun.serve({
   },
 });
 
+const userData = mkdtempSync(join(tmpdir(), "chrome-"));
 const chrome = Bun.spawn(
   [
     process.env.CHROME ?? "google-chrome",
@@ -32,8 +33,8 @@ const chrome = Bun.spawn(
     "--no-first-run",
     "--use-mock-keychain",
     "--password-store=basic",
-    "--remote-debugging-port=9222",
-    `--user-data-dir=${mkdtempSync(join(tmpdir(), "chrome-"))}`,
+    "--remote-debugging-port=0",
+    `--user-data-dir=${userData}`,
     `http://127.0.0.1:${server.port}/`,
   ],
   { stdout: "ignore", stderr: "ignore" },
@@ -42,7 +43,9 @@ const chrome = Bun.spawn(
 async function pageSocket(): Promise<string> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      const targets = (await (await fetch("http://127.0.0.1:9222/json/list")).json()) as {
+      const active = await Bun.file(join(userData, "DevToolsActivePort")).text();
+      const port = /^(\d+)\n/.exec(active)?.[1];
+      const targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as {
         type: string;
         webSocketDebuggerUrl: string;
       }[];
@@ -83,9 +86,13 @@ async function pageText(): Promise<string> {
   return text;
 }
 
+const exited = chrome.exited.then((code) => {
+  throw new Error(`Chrome exited with code ${code} before the page reported`);
+});
+
 let failed = false;
 try {
-  const text = await pageText();
+  const text = await Promise.race([pageText(), exited]);
   const found = /WEB-REPORT (\{.*\}) END/s.exec(text);
   if (!found) throw new Error(`the page never reported: ${text}`);
   const report = JSON.parse(found[1].replaceAll("\n", "")) as Record<string, string>;
