@@ -75,7 +75,10 @@ fn texts(app: &Headless) -> Vec<String> {
 }
 
 fn finished(app: &mut Headless, within: Duration) -> Vec<String> {
-    app.settle();
+    assert!(
+        app.settle(),
+        "the app did not settle before the clock moved"
+    );
     app.fast_forward(within).unwrap();
     app.wait_for("text:done").unwrap();
     texts(app)
