@@ -9,7 +9,7 @@ const CANDIDATES = [
   ...PORTS.map((port) => `http://127.0.0.1:${port}`),
   ...PORTS.map((port) => `http://10.0.2.2:${port}`),
 ];
-const PROBE_TIMEOUT = 500;
+const PROBE_TIMEOUT = 3_000;
 
 interface ScreenProps {
   url: () => string;
