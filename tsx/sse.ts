@@ -93,6 +93,7 @@ export function connectEventSource(
     } finally {
       lastEventId = parser.lastEventId;
       signal.removeEventListener("abort", stop);
+      stop();
     }
   };
 

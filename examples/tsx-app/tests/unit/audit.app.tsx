@@ -5,11 +5,14 @@ import {
   createClient,
   createEtagFetcher,
   download,
+  type HttpClient,
   type HttpError,
   type HttpRequest,
   mockTransport,
+  streamRequest,
   type Transport,
   uploadBytes,
+  uploadMultipart,
 } from "nsh-http";
 
 const BASE = "http://127.0.0.1:8123";
@@ -334,7 +337,133 @@ function hungRefresh(report: (line: string) => void): void {
   client.get(BASE).then(() => report("answered"), (error) => report(kindOf(error)));
 }
 
+function sharedRefresh(report: (line: string) => void): void {
+  let refreshes = 0;
+  let current = "old";
+  const client = createClient({
+    tokenProvider: {
+      token: () => current,
+      refresh: async () => {
+        refreshes += 1;
+        current = await later(3000, "new");
+        return current;
+      },
+    },
+    transport: (request) =>
+      Promise.resolve(new Response("null", { status: request.headers.authorization === "Bearer new" ? 200 : 401 })),
+  });
+  const first = client.get(BASE, { timeoutMs: 1000 }).then(() => "answered", kindOf);
+  const second = later(1500, null).then(() => client.get(BASE).then(() => "answered", kindOf));
+  Promise.all([first, second]).then(([a, b]) => report(`${a} ${b} refreshes ${refreshes}`));
+}
+
+function lateRefresh(report: (line: string) => void): void {
+  let refreshes = 0;
+  const client = createClient({
+    timeoutMs: null,
+    tokenProvider: {
+      token: () => "old",
+      refresh: () => {
+        refreshes += 1;
+        return refreshes === 1 ? later(70_000, "late") : "new";
+      },
+    },
+    transport: (request) => {
+      const status = request.headers.authorization === "Bearer new" ? 200 : 401;
+      const delay = request.url.endsWith("/slow") && status === 401 ? 20_000 : 0;
+      return later(delay, new Response("null", { status }));
+    },
+  });
+  const outcome = (path: string) => client.get(`${BASE}${path}`).then(() => "answered", kindOf);
+  const first = outcome("/first");
+  const rest = later(61_000, null).then(() => Promise.all([outcome("/slow"), outcome("/next")]));
+  Promise.all([first, rest]).then(([a, [slow, next]]) => report(`${a} ${slow} ${next} refreshes ${refreshes}`));
+}
+
+function transfers(client: HttpClient, timeoutMs: number | undefined): Promise<string[]> {
+  const bytes = { contentType: "application/octet-stream", boundary: "b", bytes: new Uint8Array([1, 2, 3]) };
+  return Promise.all(
+    [
+      download(client, BASE, { timeoutMs }),
+      uploadBytes(client, BASE, bytes, { timeoutMs }),
+      uploadMultipart(client, BASE, [{ name: "note", value: "hello" }], { timeoutMs }),
+      streamRequest(client, "POST", BASE, ["a", "b"], { timeoutMs }),
+    ].map((call) => call.then(() => "answered", kindOf)),
+  );
+}
+
+function slowServer(timeoutMs?: number): HttpClient {
+  return createClient({
+    timeoutMs,
+    retry: { maxRetries: 0 },
+    transport: () => later(400_000, new Response("null")),
+  });
+}
+
+function longTransfers(report: (line: string) => void): void {
+  transfers(slowServer(), undefined).then((all) => report(all.join(",")));
+}
+
+function clientLimitedTransfers(report: (line: string) => void): void {
+  transfers(slowServer(1000), undefined).then((all) => report(all.join(",")));
+}
+
+function callLimitedTransfers(report: (line: string) => void): void {
+  transfers(slowServer(), 1000).then((all) => report(all.join(",")));
+}
+
+function replayedChunks(report: (line: string) => void): void {
+  const received: number[] = [];
+  const client = createClient({
+    tokenProvider: { token: () => "old", refresh: () => "new" },
+    transport: async (request) => {
+      received.push((await new Response(request.body).arrayBuffer()).byteLength);
+      return new Response("null", { status: request.headers.authorization === "Bearer new" ? 200 : 401 });
+    },
+  });
+  uploadBytes(
+    client,
+    BASE,
+    { contentType: "application/octet-stream", boundary: "b", bytes: new Uint8Array(10) },
+    { chunkBytes: 4 },
+  ).then(() => report(`sent ${received.join(",")}`), (error) => report(kindOf(error)));
+}
+
+function throwingListener(report: (line: string) => void): void {
+  const client = createClient({
+    transport: () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("data: a\n\n"));
+            },
+            cancel() {
+              report("cancelled");
+            },
+          }),
+          { headers: EVENT_STREAM },
+        ),
+      ),
+  });
+  connectEventSource(
+    client,
+    BASE,
+    () => {
+      throw new Error("listener");
+    },
+    { reconnect: { maxRetries: 1 } },
+  );
+}
+
 const cases: Record<string, (report: (line: string) => void) => void> = {
+  sharedRefresh,
+  lateRefresh,
+  longTransfers,
+  clientLimitedTransfers,
+  callLimitedTransfers,
+  replayedChunks,
+  throwingListener,
   allMethods,
   unlistedStatus,
   chunkedUpload,

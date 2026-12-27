@@ -55,3 +55,22 @@ test("the client's initiator marks its events", () => result("namedInitiator", "
 test("a path parameter cannot climb the route", () => result("dotSegment", "network", 0));
 
 test("a refresh that never ends times out", () => result("hungRefresh", "timeout", 1100));
+
+test("a caller that times out leaves the refresh running for the next 401", () =>
+  result("sharedRefresh", "timeout answered refreshes 1", 4000));
+
+test("a refresh past its own limit cannot replace the newer token", () =>
+  result("lateRefresh", "timeout answered answered refreshes 2", 90_000));
+
+test("the default time limit does not end a transfer", () =>
+  result("longTransfers", "answered,answered,answered,answered", 401_000));
+
+test("a time limit set on the client still ends a transfer", () =>
+  result("clientLimitedTransfers", "timeout,timeout,timeout,timeout", 1100));
+
+test("a time limit set on a call still ends a transfer", () =>
+  result("callLimitedTransfers", "timeout,timeout,timeout,timeout", 1100));
+
+test("an upload sent in chunks is sent again after a refresh", () => result("replayedChunks", "sent 10,10", 0));
+
+test("a listener that throws closes the stream", () => result("throwingListener", "cancelled", 0));

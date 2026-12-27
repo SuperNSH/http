@@ -147,8 +147,10 @@ export async function uploadBytes<T = unknown>(
   options: UploadOptions = {},
 ): Promise<T> {
   const total = encoding.bytes.byteLength;
-  const body = chunked(options) ? countedChunks(encoding.bytes, options) : encoding.bytes;
-  return uploadBody<T>(client, path, body, { "content-type": encoding.contentType }, total, options);
+  const replayBody = chunked(options) ? () => countedChunks(encoding.bytes, options) : undefined;
+  const body = replayBody?.() ?? encoding.bytes;
+  const headers = { "content-type": encoding.contentType };
+  return uploadBody<T>(client, path, body, headers, total, options, replayBody);
 }
 
 export async function uploadMultipart<T = unknown>(
@@ -193,12 +195,13 @@ async function uploadBody<T>(
   headers: Record<string, string>,
   encodedBytes: number | null,
   options: UploadOptions,
+  replayBody?: () => BodyInit,
 ): Promise<T> {
   const onProgress = options.onProgress ?? noProgress;
   onProgress({ phase: "encoded", sentBytes: encodedBytes, totalBytes: encodedBytes });
   const response = await client.send(
     { method: options.method ?? "POST", url: client.url(path), headers: { ...headers, ...options.headers }, body },
-    { signal: options.signal, timeoutMs: options.timeoutMs },
+    { signal: options.signal, timeoutMs: options.timeoutMs, transfer: true, replayBody },
   );
   if (response.ok) onProgress({ phase: "sent", sentBytes: encodedBytes, totalBytes: encodedBytes });
   return decodeJson<T>(response);

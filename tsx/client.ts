@@ -9,6 +9,7 @@ import { defaultRetry, isRetryableStatus, retriesMethod, retryAfterMs, retryWait
 import { abortable, pause } from "./wait";
 
 export const DEFAULT_TIMEOUT_MS = 300_000;
+const REFRESH_TIMEOUT_MS = 60_000;
 
 const textEncoder = new TextEncoder();
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
@@ -47,6 +48,8 @@ export interface SendOptions {
   timeoutMs?: number | null;
   retry?: RetryPolicy;
   initiator?: string;
+  transfer?: boolean;
+  replayBody?: () => BodyInit;
 }
 
 interface Attempt {
@@ -62,6 +65,7 @@ export class HttpClient {
 
   private readonly headers: Record<string, string>;
   private readonly timeoutMs: number | null;
+  private readonly appTimeoutMs: number | null;
   private readonly retry: RetryPolicy;
   private readonly initiator: string | null;
   private readonly tokenProvider: TokenProvider | undefined;
@@ -75,6 +79,7 @@ export class HttpClient {
     this.baseUrl = options.baseUrl ?? "";
     this.headers = options.headers ?? {};
     this.timeoutMs = options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : options.timeoutMs;
+    this.appTimeoutMs = options.timeoutMs ?? null;
     this.retry = options.retry ?? defaultRetry;
     this.initiator = options.initiator ?? null;
     this.tokenProvider = options.tokenProvider;
@@ -162,14 +167,16 @@ export class HttpClient {
     stream: boolean,
   ): Promise<{ response: Response; value: unknown }> {
     const policy = call.retry ?? this.retry;
-    const replayable = !(request.body instanceof ReadableStream);
+    const replayable = call.replayBody !== undefined || !(request.body instanceof ReadableStream);
     const canRetry = replayable && retriesMethod(policy, request.method);
-    const timeout = call.timeoutMs === undefined ? this.timeoutMs : call.timeoutMs;
+    const defaultTimeout = call.transfer ? this.appTimeoutMs : this.timeoutMs;
+    const timeout = call.timeoutMs === undefined ? defaultTimeout : call.timeoutMs;
     const initiator = call.initiator ?? this.initiator;
     const requestBytes = requestBytesOf(request.body);
     let attempt = 0;
     let replayToken: string | null = null;
     let refreshed = false;
+    let bodySent = false;
     const retries = (error: HttpError): boolean =>
       canRetry && attempt < policy.maxRetries && (error.kind === "network" || error.kind === "timeout");
     const backOff = async (ms: number): Promise<void> => {
@@ -187,9 +194,10 @@ export class HttpClient {
       let authorized = false;
       if (this.tokenProvider !== undefined && !hasHeader(headers, "authorization")) {
         authorized = true;
+        const tokenSignal = call.transfer ? composeSignal(call.signal, timeout ?? this.timeoutMs) : signal;
         let token: string | null;
         try {
-          token = replayToken ?? (await abortable(Promise.resolve(this.tokenProvider.token()), signal));
+          token = replayToken ?? (await abortable(Promise.resolve(this.tokenProvider.token()), tokenSignal));
         } catch (cause) {
           const error = this.classify(cause, call.signal);
           if (!retries(error)) throw error;
@@ -198,8 +206,10 @@ export class HttpClient {
         }
         if (token !== null) headers.authorization = `Bearer ${token}`;
       }
+      const body = bodySent && call.replayBody !== undefined ? call.replayBody() : request.body;
+      bodySent = true;
       const current: Attempt = {
-        request: { ...request, headers, signal },
+        request: { ...request, body, headers, signal },
         initiator,
         startedAtMs: Date.now(),
         started: performance.now(),
@@ -287,29 +297,27 @@ export class HttpClient {
 
   private async awaitRefresh(timeout: number | null | undefined, caller: AbortSignal | undefined): Promise<void> {
     const flight = (this.refreshing ??= this.startRefresh());
-    const signal = composeSignal(caller, timeout);
     try {
-      await abortable(flight, signal);
+      await abortable(flight, composeSignal(caller, timeout));
     } catch (cause) {
-      if (signal?.aborted && !caller?.aborted && this.refreshing === flight) this.refreshing = null;
       throw this.classify(cause, caller);
     }
   }
 
   private startRefresh(): Promise<void> {
-    const flight: Promise<void> = Promise.resolve()
-      .then(() => this.tokenProvider!.refresh())
-      .then(
-        (token) => {
-          if (this.refreshing === flight) this.refreshing = null;
-          this.refreshes += 1;
-          this.latestToken = typeof token === "string" ? token : null;
-        },
-        (cause) => {
-          if (this.refreshing === flight) this.refreshing = null;
-          throw cause;
-        },
-      );
+    const answer = Promise.resolve().then(() => this.tokenProvider!.refresh());
+    const flight = abortable(answer, AbortSignal.timeout(REFRESH_TIMEOUT_MS)).then(
+      (token) => {
+        this.refreshing = null;
+        this.refreshes += 1;
+        this.latestToken = typeof token === "string" ? token : null;
+      },
+      (cause) => {
+        this.refreshing = null;
+        throw cause;
+      },
+    );
+    flight.catch(() => {});
     return flight;
   }
 
