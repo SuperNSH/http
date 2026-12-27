@@ -1,3 +1,4 @@
+#[path = "common/scenario.rs"]
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
