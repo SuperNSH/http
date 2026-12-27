@@ -5,6 +5,9 @@
   "build": 1,
   "entry": "App.tsx",
   "theme": "theme.json",
+  "android": {
+    "usesCleartextTraffic": true
+  },
   "capabilities": {
     "network": {
       "hosts": [
