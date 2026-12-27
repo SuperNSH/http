@@ -30,6 +30,8 @@ const chrome = Bun.spawn(
     process.env.CHROME ?? "google-chrome",
     "--headless=new",
     "--no-first-run",
+    "--use-mock-keychain",
+    "--password-store=basic",
     "--remote-debugging-port=9222",
     `--user-data-dir=${mkdtempSync(join(tmpdir(), "chrome-"))}`,
     `http://127.0.0.1:${server.port}/`,
