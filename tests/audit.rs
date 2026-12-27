@@ -8,10 +8,11 @@ use std::time::Duration;
 use nsh_core::platform::{HttpCache, HttpHead, HttpRequest};
 use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
+use nsh_http::multipart::MultipartForm;
 use nsh_http::sse::{CancelToken, EventSource, SseParser};
 use nsh_http::{
     BoxFuture, CallOptions, ConditionalGet, Error, HttpClient, RetryPolicy, TokenProvider,
-    Transport, parse_retry_after,
+    Transport, parse_retry_after, streaming,
 };
 use nsh_testing::{Headless, StubNetwork, StubRoute};
 
@@ -89,6 +90,12 @@ fn line(texts: &[String], wanted: &str) {
         texts.iter().any(|text| text == wanted),
         "no line {wanted:?} in {texts:?}"
     );
+}
+
+fn run_through(app: &mut Headless, time: Duration) -> Vec<String> {
+    app.run_for(time).unwrap();
+    app.wait_for("text:done").unwrap();
+    texts(app)
 }
 
 macro_rules! scenario {
@@ -426,4 +433,219 @@ fn a_no_store_response_is_not_remembered() {
         "{}",
     ));
     assert_eq!(cache.etag(), None);
+}
+
+struct SlowRefresh {
+    current: Arc<Mutex<String>>,
+    refreshes: Arc<AtomicUsize>,
+    first_hangs: bool,
+}
+
+impl SlowRefresh {
+    fn new(first_hangs: bool) -> (Arc<Self>, Arc<AtomicUsize>) {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let provider = Arc::new(Self {
+            current: Arc::new(Mutex::new("stale".to_owned())),
+            refreshes: refreshes.clone(),
+            first_hangs,
+        });
+        (provider, refreshes)
+    }
+}
+
+impl TokenProvider for SlowRefresh {
+    fn token(&self) -> BoxFuture<Result<String, String>> {
+        let current = self.current.lock().unwrap().clone();
+        Box::pin(async move { Ok(current) })
+    }
+
+    fn refresh(&self, _expired: &str) -> BoxFuture<Result<String, String>> {
+        let current = self.current.clone();
+        let hangs = self.refreshes.fetch_add(1, Ordering::SeqCst) == 0 && self.first_hangs;
+        Box::pin(async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            timer(Duration::from_secs(3)).await;
+            *current.lock().unwrap() = "fresh".to_owned();
+            Ok("fresh".to_owned())
+        })
+    }
+}
+
+fn guarded(provider: Arc<SlowRefresh>) -> HttpClient {
+    scripted(|request: HttpRequest| {
+        let fresh = request
+            .headers
+            .iter()
+            .any(|(_, value)| value == "Bearer fresh");
+        ready(answer(if fresh { 200 } else { 401 }, &[], "null"))
+    })
+    .token_provider(provider)
+    .retry(RetryPolicy::off())
+    .without_timeout()
+    .build()
+}
+
+scenario!(ImpatientLead, |lines| {
+    let (provider, refreshes) = SlowRefresh::new(false);
+    let client = guarded(provider);
+    let impatient = client.clone();
+    let impatient = spawn(async move {
+        impatient
+            .execute("GET", "/private", &CallOptions::new().timeout_ms(1_000))
+            .await
+    });
+    timer(Duration::from_millis(1_500)).await;
+    let patient = client.execute("GET", "/private", &CallOptions::new()).await;
+    say(
+        lines,
+        format!("first {}", matches!(impatient.await, Err(Error::Timeout))),
+    );
+    say(lines, format!("second {}", patient.is_ok()));
+    say(
+        lines,
+        format!("refreshes {}", refreshes.load(Ordering::SeqCst)),
+    );
+});
+
+#[test]
+fn a_caller_that_times_out_leaves_the_refresh_running_for_the_next_401() {
+    let mut app = start(Root::of::<ImpatientLead>());
+    let texts = run_through(&mut app, Duration::from_secs(5));
+    line(&texts, "first true");
+    line(&texts, "second true");
+    line(&texts, "refreshes 1");
+}
+
+scenario!(HungRefresh, |lines| {
+    let (provider, refreshes) = SlowRefresh::new(true);
+    let client = guarded(provider);
+    let first = client.execute("GET", "/private", &CallOptions::new()).await;
+    say(
+        lines,
+        format!("first {}", matches!(first, Err(Error::Timeout))),
+    );
+    let second = client.execute("GET", "/private", &CallOptions::new()).await;
+    say(lines, format!("second {}", second.is_ok()));
+    say(
+        lines,
+        format!("refreshes {}", refreshes.load(Ordering::SeqCst)),
+    );
+});
+
+#[test]
+fn a_hung_refresh_ends_at_its_own_limit_and_the_next_401_refreshes_again() {
+    let mut app = start(Root::of::<HungRefresh>());
+    let texts = run_through(&mut app, Duration::from_secs(70));
+    line(&texts, "first true");
+    line(&texts, "second true");
+    line(&texts, "refreshes 2");
+}
+
+fn slow_server() -> nsh_http::HttpClientBuilder {
+    scripted(|_| {
+        Box::pin(async {
+            timer(Duration::from_secs(400)).await;
+            Ok(answer(200, &[], "null"))
+        })
+    })
+    .retry(RetryPolicy::off())
+}
+
+async fn transfers(client: HttpClient, options: CallOptions) -> [Result<(), Error>; 3] {
+    let downloader = client.clone();
+    let download_options = options.clone();
+    let downloading = spawn(async move {
+        streaming::download(&downloader, "/file", &download_options, None)
+            .await
+            .map(drop)
+    });
+    let uploader = client.clone();
+    let upload_options = options.clone();
+    let uploading = spawn(async move {
+        streaming::upload_with(
+            &uploader,
+            "/file",
+            "PUT",
+            None,
+            vec![1, 2, 3],
+            &upload_options,
+            None,
+        )
+        .await
+        .map(drop)
+    });
+    let form = MultipartForm::new()
+        .text("note", "hello")
+        .send_with(&client, "/form", &options)
+        .await
+        .map(drop);
+    [downloading.await, uploading.await, form]
+}
+
+scenario!(LongTransfers, |lines| {
+    let client = slow_server().build();
+    let plain = client.clone();
+    let plain = spawn(async move {
+        streaming::upload(&plain, "/file", "PUT", None, vec![1], None)
+            .await
+            .is_ok()
+    });
+    let form = client.clone();
+    let form = spawn(async move { MultipartForm::new().send(&form, "/form").await.is_ok() });
+    let all = transfers(client, CallOptions::new()).await;
+    say(lines, format!("finished {}", all.iter().all(Result::is_ok)));
+    say(lines, format!("plain {} {}", plain.await, form.await));
+});
+
+#[test]
+fn the_default_time_limit_does_not_end_a_transfer() {
+    let mut app = start(Root::of::<LongTransfers>());
+    assert!(
+        app.settle(),
+        "the app did not settle before the clock moved"
+    );
+    app.fast_forward(Duration::from_secs(301)).unwrap();
+    let texts = finished(&mut app, Duration::from_secs(100));
+    line(&texts, "finished true");
+    line(&texts, "plain true true");
+}
+
+scenario!(LimitedByTheClient, |lines| {
+    let client = slow_server().timeout_ms(1_000).build();
+    let all = transfers(client, CallOptions::new()).await;
+    say(
+        lines,
+        format!(
+            "ended {}",
+            all.iter().all(|one| *one == Err(Error::Timeout))
+        ),
+    );
+});
+
+scenario!(LimitedByTheCall, |lines| {
+    let client = slow_server().build();
+    let all = transfers(client, CallOptions::new().timeout_ms(1_000)).await;
+    say(
+        lines,
+        format!(
+            "ended {}",
+            all.iter().all(|one| *one == Err(Error::Timeout))
+        ),
+    );
+});
+
+#[test]
+fn a_time_limit_the_app_sets_on_the_client_still_ends_a_transfer() {
+    let mut app = start(Root::of::<LimitedByTheClient>());
+    let texts = finished(&mut app, Duration::from_secs(5));
+    line(&texts, "ended true");
+}
+
+#[test]
+fn a_time_limit_the_app_sets_on_a_call_still_ends_a_transfer() {
+    let mut app = start(Root::of::<LimitedByTheCall>());
+    let texts = finished(&mut app, Duration::from_secs(5));
+    line(&texts, "ended true");
 }

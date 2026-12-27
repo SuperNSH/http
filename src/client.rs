@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use nsh_core::access::parse_url;
 use nsh_core::platform::{HttpBody, HttpCache, HttpHead, HttpRequest};
-use nsh_core::prelude::HttpResponse;
+use nsh_core::prelude::{HttpResponse, Owner, spawn};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::auth::{Flight, LeadGuard, SingleFlight, TokenProvider, Waited};
+use crate::auth::{Flight, LeadGuard, REFRESH_TIMEOUT, SingleFlight, TokenProvider};
 use crate::error::Error;
 use crate::middleware::{BoxFuture, Middleware, Request, Response, chain};
 use crate::monitor::{NetworkEvent, Observer};
@@ -92,6 +92,7 @@ impl CallOptions {
 struct Wire {
     follow_redirects: bool,
     cache: HttpCache,
+    transfer: bool,
 }
 
 impl Default for Wire {
@@ -99,11 +100,19 @@ impl Default for Wire {
         Self {
             follow_redirects: true,
             cache: HttpCache::Default,
+            transfer: false,
         }
     }
 }
 
 impl Wire {
+    fn transfer() -> Self {
+        Self {
+            transfer: true,
+            ..Self::default()
+        }
+    }
+
     fn accepts(self, status: u16) -> bool {
         (200..300).contains(&status)
             || status == 304
@@ -117,13 +126,14 @@ struct Inner {
     base_url: String,
     headers: Vec<(String, String)>,
     timeout: Option<Duration>,
+    transfer_timeout: Option<Duration>,
     retry: RetryPolicy,
     middleware: Vec<Arc<dyn Middleware>>,
     observer: Option<Observer>,
     token: Option<Arc<dyn TokenProvider>>,
     transport: Arc<dyn Transport>,
     initiator: Option<String>,
-    refresh: SingleFlight,
+    refresh: Arc<SingleFlight>,
     noise: Mutex<u64>,
 }
 
@@ -141,7 +151,7 @@ impl HttpClient {
         HttpClientBuilder {
             base_url: String::new(),
             headers: Vec::new(),
-            timeout_ms: Some(DEFAULT_TIMEOUT_MS),
+            timeout_ms: None,
             retry: RetryPolicy::default(),
             middleware: Vec::new(),
             observer: None,
@@ -235,7 +245,21 @@ impl HttpClient {
         path: &str,
         options: &CallOptions,
     ) -> Result<HttpResponse, Error> {
-        self.run(method, path, None, options).await
+        self.run(method, path, None, options, Wire::default()).await
+    }
+
+    pub(crate) async fn transfer(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<Vec<u8>>,
+        options: &CallOptions,
+    ) -> Result<HttpResponse, Error> {
+        let body = body.map(|bytes| {
+            let content_type = sniffed_content_type(&bytes);
+            (bytes, content_type)
+        });
+        self.run(method, url, body, options, Wire::transfer()).await
     }
 
     async fn method_with_body<B: Serialize, T: DeserializeOwned>(
@@ -250,7 +274,9 @@ impl HttpClient {
             body: String::new(),
         })?;
         let body = Some((bytes, "application/json"));
-        let response = self.run(method, path, body, options).await?;
+        let response = self
+            .run(method, path, body, options, Wire::default())
+            .await?;
         self.decode(response)
     }
 
@@ -260,6 +286,7 @@ impl HttpClient {
         path: &str,
         body: Option<(Vec<u8>, &str)>,
         options: &CallOptions,
+        wire: Wire,
     ) -> Result<HttpResponse, Error> {
         if let Some((name, _)) = options
             .params
@@ -272,8 +299,7 @@ impl HttpClient {
         }
         let url = self.resolve(path, &options.params, &options.query)?;
         let body = body.map(|(bytes, content_type)| (bytes, content_type.to_owned()));
-        self.run_url(method, &url, body, options, Wire::default(), None)
-            .await
+        self.run_url(method, &url, body, options, wire, None).await
     }
 
     fn resolve(
@@ -321,6 +347,7 @@ impl HttpClient {
         let wire = Wire {
             follow_redirects,
             cache,
+            transfer: false,
         };
         self.run_url(&method, &url, body, &options, wire, None)
             .await
@@ -344,6 +371,7 @@ impl HttpClient {
         let timeout = match options.timeout_ms {
             Some(0) => None,
             Some(ms) => Some(Duration::from_millis(ms)),
+            None if wire.transfer => client.transfer_timeout,
             None => client.timeout,
         };
         let mut attempts_done = 0_u32;
@@ -407,23 +435,15 @@ impl HttpClient {
                         client.token.as_ref(),
                         sent_token.as_deref(),
                     ) {
-                        let fresh = match client.refresh.begin(refreshes_seen) {
+                        let joined = match client.refresh.begin(refreshes_seen) {
                             Flight::Fresh(token) => Ok(Ok(token)),
+                            Flight::Follow => Timed::new(client.refresh.wait(), timeout).await,
                             Flight::Lead(guard) => {
-                                let lead = refresh_and_publish(guard, provider, expired);
-                                Timed::new(Box::pin(lead), timeout).await
-                            }
-                            Flight::Follow => {
-                                let follow = await_refresh(
-                                    &client.refresh,
-                                    provider,
-                                    expired,
-                                    refreshes_seen,
-                                );
-                                Timed::new(Box::pin(follow), timeout).await
+                                start_refresh(guard, provider.clone(), expired.to_owned());
+                                Timed::new(client.refresh.wait(), timeout).await
                             }
                         };
-                        match fresh {
+                        match joined {
                             Ok(Ok(fresh)) => {
                                 return Box::pin(self.run_url(
                                     method,
@@ -435,7 +455,7 @@ impl HttpClient {
                                 ))
                                 .await;
                             }
-                            Ok(Err(message)) => return Err(Error::Network { message }),
+                            Ok(Err(refused)) => return Err(refused),
                             Err(()) => return Err(Error::Timeout),
                         }
                     }
@@ -461,10 +481,15 @@ impl HttpClient {
         for (name, value) in &options.headers {
             set_header(&mut headers, name, value);
         }
+        let token_limit = if wire.transfer {
+            timeout.or(client.timeout)
+        } else {
+            timeout
+        };
         let token = match &client.token {
             Some(provider) if !has_header(&headers, "authorization") => match forced_token {
                 Some(token) => Some(token),
-                None => match Timed::new(provider.token(), timeout).await {
+                None => match Timed::new(provider.token(), token_limit).await {
                     Ok(Ok(token)) => Some(token),
                     Ok(Err(message)) => return (Err(Error::Network { message }), None),
                     Err(()) => return (Err(Error::Timeout), None),
@@ -625,34 +650,17 @@ fn stream_unsupported() -> Error {
     }
 }
 
-async fn await_refresh(
-    flight: &SingleFlight,
-    provider: &Arc<dyn TokenProvider>,
-    expired: &str,
-    seen: u64,
-) -> Result<String, String> {
-    loop {
-        match flight.wait().await {
-            Waited::Result(result) => return result,
-            Waited::Abandoned => match flight.begin(seen) {
-                Flight::Lead(guard) => {
-                    return refresh_and_publish(guard, provider, expired).await;
-                }
-                Flight::Fresh(token) => return Ok(token),
-                Flight::Follow => {}
-            },
-        }
-    }
-}
-
-async fn refresh_and_publish(
-    guard: LeadGuard<'_>,
-    provider: &Arc<dyn TokenProvider>,
-    expired: &str,
-) -> Result<String, String> {
-    let result = provider.refresh(expired).await;
-    guard.finish(result.clone());
-    result
+fn start_refresh(guard: LeadGuard, provider: Arc<dyn TokenProvider>, expired: String) {
+    Owner::detached().run(|| {
+        spawn(async move {
+            let refresh = provider.refresh(&expired);
+            let result = match Timed::new(refresh, Some(REFRESH_TIMEOUT)).await {
+                Ok(answer) => answer.map_err(|message| Error::Network { message }),
+                Err(()) => Err(Error::Timeout),
+            };
+            guard.finish(result);
+        });
+    });
 }
 
 fn sniffed_content_type(bytes: &[u8]) -> &'static str {
@@ -852,7 +860,7 @@ impl HttpClientBuilder {
 
     #[must_use]
     pub fn without_timeout(mut self) -> Self {
-        self.timeout_ms = None;
+        self.timeout_ms = Some(0);
         self
     }
 
@@ -891,7 +899,10 @@ impl HttpClientBuilder {
         HttpClient(Arc::new(Inner {
             base_url: self.base_url,
             headers: self.headers,
-            timeout: self
+            timeout: Some(self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis),
+            transfer_timeout: self
                 .timeout_ms
                 .filter(|ms| *ms > 0)
                 .map(Duration::from_millis),
@@ -901,7 +912,7 @@ impl HttpClientBuilder {
             token: self.token,
             transport: self.transport,
             initiator: self.initiator,
-            refresh: SingleFlight::default(),
+            refresh: Arc::default(),
             noise: Mutex::new(0x853c_49e6_748f_ea9b),
         }))
     }

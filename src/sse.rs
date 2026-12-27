@@ -351,7 +351,8 @@ impl EventSource {
                 "the event stream did not finish within {:?}: the Rust client reads a \
                  Server-Sent Events response only after the server closes it, so it cannot \
                  follow a live stream. Use connectEventSource in TSX, or raise \
-                 EventSource::with_idle_timeout for a server that closes later.",
+                 EventSource::with_idle_timeout for a server that closes later (Apple and \
+                 Android give up after 60 s without data, whatever this is set to).",
                 self.idle_timeout
             ),
         }

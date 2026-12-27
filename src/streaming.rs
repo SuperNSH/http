@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use nsh_core::platform::HttpRequest;
 use nsh_core::prelude::HttpResponse;
 
 use crate::client::{CallOptions, HttpClient};
@@ -26,7 +25,7 @@ pub async fn download(
     options: &CallOptions,
     on_progress: Option<ProgressSink>,
 ) -> Result<Downloaded, Error> {
-    let response = client.execute("GET", path, options).await?;
+    let response = client.transfer("GET", path, None, options).await?;
     let total = content_length_of(&response.head.headers);
     if let Some(sink) = &on_progress {
         sink(&Progress {
@@ -48,12 +47,35 @@ pub async fn upload(
     bytes: Vec<u8>,
     on_progress: Option<ProgressSink>,
 ) -> Result<HttpResponse, Error> {
+    upload_with(
+        client,
+        url,
+        method,
+        content_type,
+        bytes,
+        &CallOptions::new(),
+        on_progress,
+    )
+    .await
+}
+
+pub async fn upload_with(
+    client: &HttpClient,
+    url: impl AsRef<str>,
+    method: &str,
+    content_type: Option<&str>,
+    bytes: Vec<u8>,
+    options: &CallOptions,
+    on_progress: Option<ProgressSink>,
+) -> Result<HttpResponse, Error> {
     let sent = bytes.len() as u64;
-    let mut request = HttpRequest::new(method, url.as_ref()).body(bytes);
+    let mut options = options.clone();
     if let Some(content_type) = content_type {
-        request = request.header("content-type", content_type.to_owned());
+        options = options.header("content-type", content_type);
     }
-    let response = client.send_request(request).await?;
+    let response = client
+        .transfer(method, url.as_ref(), Some(bytes), &options)
+        .await?;
     if let Some(sink) = &on_progress {
         sink(&Progress {
             bytes: sent,

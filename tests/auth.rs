@@ -254,10 +254,8 @@ impl TokenProvider for RecoveringGate {
         let refreshes = self.refreshes.clone();
         let current = self.current.clone();
         Box::pin(async move {
-            if refreshes.fetch_add(1, Ordering::SeqCst) == 0 {
-                return std::future::pending::<Result<String, String>>().await;
-            }
-            nsh_core::prelude::timer(std::time::Duration::from_millis(50)).await;
+            refreshes.fetch_add(1, Ordering::SeqCst);
+            nsh_core::prelude::timer(std::time::Duration::from_millis(200)).await;
             *current
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = "fresh".to_owned();
@@ -346,13 +344,13 @@ fn RecoverApp() -> impl IntoElement {
 }
 
 #[test]
-fn a_dropped_lead_releases_the_followers_instead_of_hanging_them() {
+fn a_dropped_lead_leaves_the_refresh_running_for_the_followers() {
     let mut rig = recover_rig();
     rig.app.wait_for("text:done").unwrap();
     let handle = RECOVER.get().expect("fixture");
     assert!(
         common::shows_containing(&rig.app, "follower true"),
-        "the follower recovered and replayed"
+        "the follower got the refreshed token and replayed"
     );
     assert!(common::shows_containing(&rig.app, "recovered"));
     assert!(
@@ -361,8 +359,8 @@ fn a_dropped_lead_releases_the_followers_instead_of_hanging_them() {
     );
     assert_eq!(
         handle.extra.refreshes.load(Ordering::SeqCst),
-        2,
-        "the abandoned refresh + the recovery one"
+        1,
+        "the cancelled call's refresh was joined, not repeated"
     );
     assert_eq!(
         handle.extra.unauthorized.load(Ordering::SeqCst),
