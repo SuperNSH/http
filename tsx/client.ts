@@ -50,7 +50,9 @@ export class HttpClient {
   private readonly tokenProvider: TokenProvider | undefined;
   private readonly observe: Observer | undefined;
   private readonly composed: (request: HttpRequest) => Promise<Response>;
-  private refreshing: Promise<string | null> | null = null;
+  private refreshing: Promise<void> | null = null;
+  private refreshes = 0;
+  private latestToken: string | null = null;
 
   constructor(options: ClientOptions) {
     this.baseUrl = options.baseUrl ?? "";
@@ -141,11 +143,13 @@ export class HttpClient {
     const canRetry = policy !== undefined && policy.maxRetries > 0 && replayable && IDEMPOTENT.has(request.method);
     const timeout = call.timeoutMs === undefined ? this.timeoutMs : call.timeoutMs;
     let attempt = 0;
+    let replayToken: string | null = null;
     let refreshed = false;
     for (;;) {
       const headers: Record<string, string> = { ...this.headers, ...request.headers };
+      const refreshesSeen = this.refreshes;
       if (this.tokenProvider !== undefined && headers.authorization === undefined) {
-        const token = await this.tokenProvider.token();
+        const token = replayToken ?? (await this.tokenProvider.token());
         if (token !== null) headers.authorization = `Bearer ${token}`;
       }
       const attemptRequest: HttpRequest = { ...request, headers, signal: composeSignal(call.signal, timeout) };
@@ -174,7 +178,8 @@ export class HttpClient {
       const ttfbMs = Math.round(performance.now() - started);
       if (response.status === 401 && this.tokenProvider !== undefined && !refreshed && replayable) {
         refreshed = true;
-        await this.refreshToken();
+        if (refreshesSeen === this.refreshes) await this.refreshToken();
+        replayToken = this.latestToken;
         await response.text();
         continue;
       }
@@ -241,10 +246,11 @@ export class HttpClient {
     return errorFromRejection(cause);
   }
 
-  private refreshToken(): Promise<string | null> {
+  private refreshToken(): Promise<void> {
     this.refreshing ??= Promise.resolve(this.tokenProvider!.refresh()).then((token) => {
       this.refreshing = null;
-      return token;
+      this.refreshes += 1;
+      this.latestToken = typeof token === "string" ? token : null;
     }, (cause) => {
       this.refreshing = null;
       throw cause;

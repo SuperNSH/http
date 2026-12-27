@@ -281,6 +281,7 @@ impl HttpClient {
             .or(client.timeout);
         let mut attempts_done = 0_u32;
         loop {
+            let refreshes_seen = client.refresh.refreshes();
             let sent = self
                 .attempt(
                     method,
@@ -339,12 +340,14 @@ impl HttpClient {
                         client.token.as_ref(),
                         sent_token.as_deref(),
                     ) {
-                        let fresh = match client.refresh.begin() {
+                        let fresh = match client.refresh.begin(refreshes_seen) {
+                            Flight::Fresh(token) => Ok(token),
                             Flight::Lead(guard) => {
                                 refresh_and_publish(guard, provider, expired).await
                             }
                             Flight::Follow => {
-                                await_refresh(&client.refresh, provider, expired).await
+                                await_refresh(&client.refresh, provider, expired, refreshes_seen)
+                                    .await
                             }
                         };
                         match fresh {
@@ -538,15 +541,18 @@ async fn await_refresh(
     flight: &SingleFlight,
     provider: &Arc<dyn TokenProvider>,
     expired: &str,
+    seen: u64,
 ) -> Result<String, String> {
     loop {
         match flight.wait().await {
             Waited::Result(result) => return result,
-            Waited::Abandoned => {
-                if let Flight::Lead(guard) = flight.begin() {
+            Waited::Abandoned => match flight.begin(seen) {
+                Flight::Lead(guard) => {
                     return refresh_and_publish(guard, provider, expired).await;
                 }
-            }
+                Flight::Fresh(token) => return Ok(token),
+                Flight::Follow => {}
+            },
         }
     }
 }
