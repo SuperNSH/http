@@ -1,4 +1,5 @@
 import type { HttpRequest } from "./middleware";
+import { abortable, pause } from "./wait";
 
 export type Transport = (request: HttpRequest) => Promise<Response>;
 
@@ -11,10 +12,6 @@ export interface MockAnswer {
 }
 
 export type MockRoute = MockAnswer | ((request: HttpRequest) => MockAnswer | Promise<MockAnswer>);
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function toResponse(route: { status?: number; headers?: Record<string, string>; body?: unknown }): Response {
   const body = route.body;
@@ -40,11 +37,12 @@ export function mockTransport(routes: Record<string, MockRoute>): Transport {
       throw new TypeError(`no mock route for ${key}`);
     }
     const route = routes[entry];
-    const answer = typeof route === "function" ? await route(request) : route;
+    if (request.signal?.aborted) throw request.signal.reason;
+    const answer = typeof route === "function" ? await abortable(Promise.resolve(route(request)), request.signal) : route;
     if (answer.error !== undefined) {
       throw new TypeError(answer.error);
     }
-    if (answer.delay) await sleep(answer.delay);
+    if (answer.delay) await pause(answer.delay, request.signal);
     return toResponse(answer);
   };
 }

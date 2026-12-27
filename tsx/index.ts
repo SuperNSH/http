@@ -1,6 +1,7 @@
 export { type TokenProvider } from "./auth";
 export {
   createClient,
+  DEFAULT_TIMEOUT_MS,
   HttpClient,
   type ClientOptions,
   type QueryParamValue,

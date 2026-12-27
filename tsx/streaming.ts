@@ -100,7 +100,12 @@ export async function streamRequest<T = unknown>(
 }
 
 export async function decodeJson<T>(response: Response): Promise<T> {
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (cause) {
+    throw errorFromRejection(cause);
+  }
   if (!response.ok) {
     throw new HttpError("http-status", `HTTP ${response.status}`, { status: response.status, body: parseMaybeJson(text) });
   }

@@ -7,6 +7,7 @@ import {
   mockTransport,
   type Middleware,
   type NetworkEvent,
+  noRetries,
   type RetryPolicy,
   type TokenProvider,
 } from "nsh-http";
@@ -72,7 +73,7 @@ function ClientScreen() {
 }
 
 function ErrorsScreen() {
-  const client = createClient({ baseUrl: BASE });
+  const client = createClient({ baseUrl: BASE, retry: noRetries });
   const network = signal("none");
   const status = signal("none");
   const decode = signal("none");
@@ -107,7 +108,7 @@ function ErrorsScreen() {
 }
 
 function TimeoutScreen() {
-  const client = createClient({ baseUrl: BASE, timeoutMs: 500 });
+  const client = createClient({ baseUrl: BASE, timeoutMs: 500, retry: noRetries });
   const perCall = signal("pending");
   const perClient = signal("pending");
   const cancelled = signal("pending");
@@ -261,6 +262,7 @@ function AuthScreen() {
 
 function MockScreen() {
   const client = createClient({
+    retry: noRetries,
     transport: mockTransport({
       "GET /mock": { body: { mock: true } },
       "GET /late": { body: { late: true }, delay: 1000 },
@@ -343,7 +345,7 @@ function ObserveScreen() {
     events.update((n) => n + 1);
     last.set(event);
   };
-  const client = createClient({ baseUrl: BASE, observe: record });
+  const client = createClient({ baseUrl: BASE, observe: record, retry: noRetries });
   const retrying = createClient({ baseUrl: BASE, observe: record, retry: { maxRetries: 1, delayMs: 100, jitter: 0 } });
   const ping = () => client.get("/ping").catch(() => undefined);
   const gone = () => client.get("/gone").catch(() => undefined);
