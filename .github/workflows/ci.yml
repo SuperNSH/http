@@ -318,6 +318,117 @@ jobs:
           disable-animations: true
           script: scripts/android-demo-check.sh "$RUNNER_TEMP/apk"
 
+  native:
+    name: live tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, targets: linux, name: linux }
+          - { os: windows-latest, targets: windows, name: windows }
+          # why: free Macs are scarce, so the iOS simulator shares the macOS job.
+          - { os: macos-latest, targets: macos ios, name: macos and ios }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SuperNSH/query
+          ref: 3e155e51f62776aeb42a85d4bd44b0a6f88f5416
+          path: deps/nsh-query
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-ios-sim' || '' }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES xvfb xauth at-spi2-core
+      - name: Install NSH
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install NSH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - *install-nsh-query
+      - *start-echo-server
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: native-${{ matrix.os }}
+          cache-key-prefix: kache-native-${{ matrix.os }}
+          max-size: 2GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Run the live tests on the platform
+        shell: bash
+        run: |
+          for target in ${{ matrix.targets }}; do
+            if [ "$RUNNER_OS" = Linux ]; then
+              dbus-run-session -- xvfb-run -a scripts/native-check.sh "$target"
+            else
+              scripts/native-check.sh "$target"
+            fi
+          done
+
+  native-android:
+    name: live tests (android ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 34]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SuperNSH/query
+          ref: 3e155e51f62776aeb42a85d4bd44b0a6f88f5416
+          path: deps/nsh-query
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: x86_64-linux-android
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - name: Install Linux packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - *install-nsh-query
+      - *start-echo-server
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: native-android
+          cache-key-prefix: kache-native-android
+          max-size: 2GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - *allow-kvm
+      - name: Run the live tests on the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          emulator-boot-timeout: 900
+          disable-animations: true
+          script: scripts/native-check.sh android
+
   demo:
     name: demo (${{ matrix.name }})
     if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || inputs.demo
