@@ -271,7 +271,76 @@ function delayedMock(report: (line: string) => void): void {
     .then(() => report("answered"), (error) => report(kindOf(error)));
 }
 
+function allMethods(report: (line: string) => void): void {
+  let calls = 0;
+  const client = createClient({
+    retry: { maxRetries: 1, delayMs: 100, jitter: 0, forAllMethods: true },
+    transport: () => {
+      calls += 1;
+      return Promise.resolve(calls === 1 ? new Response(null, { status: 503 }) : new Response("null"));
+    },
+  });
+  client.post(BASE).then(() => report(`answered after ${calls}`), (error) => report(kindOf(error)));
+}
+
+function unlistedStatus(report: (line: string) => void): void {
+  let calls = 0;
+  const client = createClient({
+    transport: () => {
+      calls += 1;
+      return Promise.resolve(new Response(null, { status: 501 }));
+    },
+  });
+  client.get(BASE).then(() => report("answered"), (error) => report(`${kindOf(error)} ${calls}`));
+}
+
+function chunkedUpload(report: (line: string) => void): void {
+  const phases: string[] = [];
+  let received = 0;
+  const client = createClient({
+    transport: async (request) => {
+      received = (await new Response(request.body).arrayBuffer()).byteLength;
+      return new Response("null");
+    },
+  });
+  uploadBytes(
+    client,
+    BASE,
+    { contentType: "application/octet-stream", boundary: "b", bytes: new Uint8Array(10) },
+    { chunkBytes: 4, onProgress: (p) => phases.push(p.phase === "sending" ? String(p.sentBytes) : p.phase) },
+  ).then(() => report(`phases ${phases.join(",")} got ${received}`), (error) => report(kindOf(error)));
+}
+
+function namedInitiator(report: (line: string) => void): void {
+  const client = createClient({
+    initiator: "sync",
+    transport: () => Promise.resolve(new Response("null")),
+    observe: (event) => report(`by ${event.initiator}`),
+  });
+  client.get(BASE).catch((error) => report(kindOf(error)));
+}
+
+function dotSegment(report: (line: string) => void): void {
+  const client = createClient({ baseUrl: BASE, transport: () => Promise.resolve(new Response("null")) });
+  client.get("/a/{id}", { path: { id: ".." } }).then(() => report("answered"), (error) => report(kindOf(error)));
+}
+
+function hungRefresh(report: (line: string) => void): void {
+  const client = createClient({
+    timeoutMs: 1000,
+    tokenProvider: { token: () => "old", refresh: () => new Promise<string>(() => {}) },
+    transport: () => Promise.resolve(new Response(null, { status: 401 })),
+  });
+  client.get(BASE).then(() => report("answered"), (error) => report(kindOf(error)));
+}
+
 const cases: Record<string, (report: (line: string) => void) => void> = {
+  allMethods,
+  unlistedStatus,
+  chunkedUpload,
+  namedInitiator,
+  dotSegment,
+  hungRefresh,
   lateUnauthorized,
   refreshedValue,
   keptEventId,

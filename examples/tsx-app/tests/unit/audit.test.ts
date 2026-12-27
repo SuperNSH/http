@@ -42,3 +42,16 @@ test("a 304 is not an error in the monitor", () => result("notModified", "error 
 test("a no-store response is not cached", () => result("noStore", "sent none,none true", 0));
 
 test("a mocked delay honours the timeout", () => result("delayedMock", "timeout", 1500));
+
+test("a post retries when the policy covers all methods", () => result("allMethods", "answered after 2", 500));
+
+test("a status outside the retry table is not retried", () => result("unlistedStatus", "http-status 1", 1000));
+
+test("an upload sent in chunks reports what was handed on", () =>
+  result("chunkedUpload", "phases encoded,4,8,10,sent got 10", 0));
+
+test("the client's initiator marks its events", () => result("namedInitiator", "by sync", 0));
+
+test("a path parameter cannot climb the route", () => result("dotSegment", "network", 0));
+
+test("a refresh that never ends times out", () => result("hungRefresh", "timeout", 1100));
