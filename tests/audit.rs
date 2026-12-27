@@ -75,6 +75,7 @@ fn texts(app: &Headless) -> Vec<String> {
 }
 
 fn finished(app: &mut Headless, within: Duration) -> Vec<String> {
+    app.settle();
     app.fast_forward(within).unwrap();
     app.wait_for("text:done").unwrap();
     texts(app)
