@@ -30,8 +30,15 @@ impl Error {
         {
             return Error::RefusedByCapability { message };
         }
-        if lowered.contains("cancel") || lowered.contains("abort") {
+        let detail = lowered
+            .strip_prefix("network request failed: ")
+            .unwrap_or(&lowered)
+            .trim_end_matches('.');
+        if is_cancel(detail) {
             return Error::Cancelled;
+        }
+        if is_timeout(detail) {
+            return Error::Timeout;
         }
         Error::Network { message }
     }
@@ -52,6 +59,30 @@ impl Error {
             _ => &[],
         }
     }
+}
+
+fn is_cancel(detail: &str) -> bool {
+    matches!(detail, "cancelled" | "canceled")
+        || [
+            "aborted by the caller",
+            "aborted by the user",
+            "user aborted",
+            "aborterror",
+            "operation was aborted",
+        ]
+        .iter()
+        .any(|phrase| detail.contains(phrase))
+}
+
+fn is_timeout(detail: &str) -> bool {
+    detail == "timeout"
+        || detail.starts_with("timeout: ")
+        || detail.contains("timed out")
+        || detail.contains("etimedout")
+        || detail.contains("os error 10060")
+        || (detail.starts_with("failed to connect to ")
+            && detail.contains(" after ")
+            && detail.ends_with("ms"))
 }
 
 impl fmt::Display for Error {

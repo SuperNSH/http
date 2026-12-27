@@ -32,9 +32,12 @@ impl ConditionalGet {
     }
 
     pub fn observe(&mut self, response: &HttpResponse) {
-        if (200..300).contains(&response.status())
-            && let Some(etag) = header_of(&response.head.headers, "etag")
-        {
+        if !(200..300).contains(&response.status()) {
+            return;
+        }
+        if header_of(&response.head.headers, "cache-control").is_some_and(forbids_storing) {
+            self.etag = None;
+        } else if let Some(etag) = header_of(&response.head.headers, "etag") {
             self.etag = Some(etag.to_owned());
         }
     }
@@ -53,6 +56,12 @@ fn header_of<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str>
 
 pub fn etag_of(response: &HttpResponse) -> Option<&str> {
     header_of(&response.head.headers, "etag")
+}
+
+fn forbids_storing(cache_control: &str) -> bool {
+    cache_control
+        .split(',')
+        .any(|directive| directive.trim().eq_ignore_ascii_case("no-store"))
 }
 
 pub fn max_age_ms(cache_control: &str) -> Option<u64> {

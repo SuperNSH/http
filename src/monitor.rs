@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use nsh_core::access::parse_url;
 use nsh_core::platform::{HttpBody, HttpRequest};
 use nsh_core::prelude::HttpResponse;
 use serde::Serialize;
 
+use crate::client::{DEFAULT_TIMEOUT_MS, Timed};
 use crate::error::Error;
 
 #[derive(Debug, Clone, Serialize)]
@@ -145,7 +147,13 @@ impl Monitor {
         let request = request.into();
         let started_at_ms = nsh_core::time::unix_ms();
         let t0 = nsh_core::time::now();
-        let outcome = nsh_core::prelude::fetch(request.clone()).await;
+        let limit = Duration::from_millis(DEFAULT_TIMEOUT_MS);
+        let fetch = Box::pin(nsh_core::prelude::fetch(request.clone()));
+        let Ok(outcome) = Timed::new(fetch, Some(limit)).await else {
+            let expired = Err("timeout".to_owned());
+            self.record(&fetch_event(&request, &expired, started_at_ms, t0));
+            return Err(Error::Timeout);
+        };
         self.record(&fetch_event(&request, &outcome, started_at_ms, t0));
         outcome.map_err(Error::classify)
     }
@@ -273,10 +281,11 @@ fn fetch_event(
             .as_ref()
             .ok()
             .map(|response| response.body.len() as u64),
-        error: outcome
-            .as_ref()
-            .err()
-            .map(|message| Error::classify(message.clone()).to_string()),
+        error: match outcome {
+            Ok(response) if response.status() >= 400 => Some(format!("http {}", response.status())),
+            Ok(_) => None,
+            Err(message) => Some(Error::classify(message.clone()).to_string()),
+        },
         initiator: None,
     }
 }
