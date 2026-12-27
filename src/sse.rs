@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
@@ -9,6 +9,10 @@ use nsh_core::prelude::timer;
 
 use crate::client::{CallOptions, HttpClient};
 use crate::error::Error;
+use crate::retry::RetryPolicy;
+
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+const BYTE_ORDER_MARK: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -24,8 +28,11 @@ pub struct SseParser {
     data: Vec<String>,
     event: Option<String>,
     retry: Option<Duration>,
+    server_retry: Option<Duration>,
+    pending_id: Option<String>,
     last_id: Option<String>,
-    saw_bytes: bool,
+    started: bool,
+    skip_line_feed: bool,
 }
 
 impl SseParser {
@@ -33,20 +40,48 @@ impl SseParser {
         Self::default()
     }
 
+    pub fn resume(last_id: Option<String>) -> Self {
+        Self {
+            pending_id: last_id.clone(),
+            last_id,
+            ..Self::default()
+        }
+    }
+
     pub fn last_id(&self) -> Option<&str> {
         self.last_id.as_deref()
     }
 
+    pub fn retry(&self) -> Option<Duration> {
+        self.server_retry
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(bytes);
-        if !self.saw_bytes {
-            if self.buffer.starts_with(&[0xEF, 0xBB, 0xBF]) {
-                self.buffer.drain(..3);
+        if !self.started {
+            if self.buffer.len() < BYTE_ORDER_MARK.len()
+                && BYTE_ORDER_MARK.starts_with(&self.buffer)
+            {
+                return Vec::new();
             }
-            self.saw_bytes = !self.buffer.is_empty();
+            if self.buffer.starts_with(&BYTE_ORDER_MARK) {
+                self.buffer.drain(..BYTE_ORDER_MARK.len());
+            }
+            self.started = true;
         }
         let mut events = Vec::new();
-        while let Some((line_end, consumed)) = next_line(&self.buffer) {
+        loop {
+            if self.skip_line_feed && !self.buffer.is_empty() {
+                if self.buffer[0] == b'\n' {
+                    self.buffer.drain(..1);
+                }
+                self.skip_line_feed = false;
+            }
+            let Some((line_end, consumed)) = next_line(&self.buffer) else {
+                break;
+            };
+            self.skip_line_feed =
+                self.buffer[line_end] == b'\r' && line_end + 1 == self.buffer.len();
             let line = self.buffer[..line_end].to_vec();
             self.buffer.drain(..consumed);
             if let Some(event) = self.process(&line) {
@@ -68,10 +103,11 @@ impl SseParser {
         match field {
             "event" => self.event = Some(value.to_owned()),
             "data" => self.data.push(value.to_owned()),
-            "id" if !value.contains('\0') => self.last_id = Some(value.to_owned()),
-            "retry" => {
+            "id" if !value.contains('\0') => self.pending_id = Some(value.to_owned()),
+            "retry" if value.bytes().all(|byte| byte.is_ascii_digit()) => {
                 if let Ok(ms) = value.parse::<u64>() {
                     self.retry = Some(Duration::from_millis(ms));
+                    self.server_retry = self.retry;
                 }
             }
             _ => {}
@@ -80,6 +116,7 @@ impl SseParser {
     }
 
     fn dispatch(&mut self) -> Option<SseEvent> {
+        self.last_id.clone_from(&self.pending_id);
         let data = self.data.join("\n");
         let event = (!data.is_empty()).then(|| SseEvent {
             id: self.last_id.clone(),
@@ -112,7 +149,8 @@ pub struct CancelToken(Arc<CancelState>);
 #[derive(Debug, Default)]
 struct CancelState {
     cancelled: AtomicBool,
-    waiter: Mutex<Option<Waker>>,
+    next_waiter: AtomicU64,
+    waiters: Mutex<Vec<(u64, Waker)>>,
 }
 
 impl CancelToken {
@@ -122,13 +160,8 @@ impl CancelToken {
 
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
-        let waker = self
-            .0
-            .waiter
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(waker) = waker {
+        let waiters = std::mem::take(&mut *self.waiters());
+        for (_, waker) in waiters {
             waker.wake();
         }
     }
@@ -140,57 +173,40 @@ impl CancelToken {
     pub fn wait(&self) -> Cancelled<'_> {
         Cancelled {
             token: self,
-            registered: None,
+            id: self.0.next_waiter.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    fn waiters(&self) -> MutexGuard<'_, Vec<(u64, Waker)>> {
+        self.0
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 pub struct Cancelled<'a> {
     token: &'a CancelToken,
-    registered: Option<Waker>,
+    id: u64,
 }
 
 impl Future for Cancelled<'_> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<()> {
-        let this = Pin::into_inner(self);
-        if this.token.is_cancelled() {
+        let mut waiters = self.token.waiters();
+        if self.token.is_cancelled() {
             return Poll::Ready(());
         }
-        let mut waiter = this
-            .token
-            .0
-            .waiter
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if this.token.is_cancelled() {
-            return Poll::Ready(());
-        }
-        let waker = cx.waker().clone();
-        *waiter = Some(waker.clone());
-        this.registered = Some(waker);
+        waiters.retain(|(id, _)| *id != self.id);
+        waiters.push((self.id, cx.waker().clone()));
         Poll::Pending
     }
 }
 
 impl Drop for Cancelled<'_> {
     fn drop(&mut self) {
-        let Some(registered) = self.registered.take() else {
-            return;
-        };
-        let mut waiter = self
-            .token
-            .0
-            .waiter
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if waiter
-            .as_ref()
-            .is_some_and(|held| held.will_wake(&registered))
-        {
-            *waiter = None;
-        }
+        self.token.waiters().retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -279,6 +295,7 @@ pub struct EventSource {
     token: CancelToken,
     backoff: SseBackoff,
     max_attempts: u32,
+    idle_timeout: Duration,
 }
 
 impl EventSource {
@@ -290,6 +307,7 @@ impl EventSource {
             token: CancelToken::new(),
             backoff: SseBackoff::default(),
             max_attempts: u32::MAX,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
         }
     }
 
@@ -317,8 +335,26 @@ impl EventSource {
         self
     }
 
+    #[must_use]
+    pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.idle_timeout = idle_timeout.max(Duration::from_millis(1));
+        self
+    }
+
     pub fn token(&self) -> CancelToken {
         self.token.clone()
+    }
+
+    fn unfinished(&self) -> Error {
+        Error::Network {
+            message: format!(
+                "the event stream did not finish within {:?}: the Rust client reads a \
+                 Server-Sent Events response only after the server closes it, so it cannot \
+                 follow a live stream. Use connectEventSource in TSX, or raise \
+                 EventSource::with_idle_timeout for a server that closes later.",
+                self.idle_timeout
+            ),
+        }
     }
 
     pub async fn listen(self, mut on_event: impl FnMut(SseEvent)) -> Result<(), Error> {
@@ -329,13 +365,17 @@ impl EventSource {
             if self.token.is_cancelled() {
                 return Ok(());
             }
-            let mut options = CallOptions::new();
+            let idle_ms = u64::try_from(self.idle_timeout.as_millis()).unwrap_or(u64::MAX);
+            let mut options = CallOptions::new()
+                .retry(RetryPolicy::off())
+                .timeout_ms(idle_ms);
             for (name, value) in &self.headers {
                 options = options.header(name, value);
             }
-            if let Some(id) = &last_id {
+            if let Some(id) = last_id.as_ref().filter(|id| !id.is_empty()) {
                 options = options.header("last-event-id", id);
             }
+            let asked_at = nsh_core::time::now();
             let outcome = until_cancelled(
                 self.client.execute("GET", &self.path, &options),
                 &self.token,
@@ -344,6 +384,12 @@ impl EventSource {
             let response = match outcome {
                 None => return Ok(()),
                 Some(Err(status @ Error::HttpStatus { .. })) => return Err(status),
+                Some(Err(Error::Timeout))
+                    if nsh_core::time::now().duration_since(asked_at) >= self.idle_timeout =>
+                {
+                    return Err(self.unfinished());
+                }
+                Some(Err(error)) if !error.is_retryable() => return Err(error),
                 Some(Err(error)) => {
                     failures += 1;
                     if failures >= self.max_attempts {
@@ -369,16 +415,15 @@ impl EventSource {
                 });
             }
             failures = 0;
-            let mut parser = SseParser::new();
+            let mut parser = SseParser::resume(last_id.take());
             for event in parser.feed(&response.body) {
-                if let Some(retry) = event.retry {
-                    server_retry = Some(retry);
-                }
-                if let Some(id) = &event.id {
-                    last_id = Some(id.clone());
+                if self.token.is_cancelled() {
+                    return Ok(());
                 }
                 on_event(event);
             }
+            last_id = parser.last_id().map(str::to_owned);
+            server_retry = parser.retry().or(server_retry);
             let delay = self.backoff.delay(1, server_retry);
             if until_cancelled(timer(delay), &self.token).await.is_none() {
                 return Ok(());
