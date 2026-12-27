@@ -11,7 +11,7 @@ fi
 for app in tsx-app demo; do
   cd "$root/examples/$app"
   out=$(mktemp)
-  nsh test tests/live --target "$target" "$@" 2>&1 | tee "$out"
+  nsh test tests/live/*.test.ts --target "$target" "$@" 2>&1 | tee "$out"
   if grep -q "SKIP (live)" "$out"; then
     echo "a live test of $app was skipped on $target"
     exit 1
