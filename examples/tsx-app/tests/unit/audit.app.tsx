@@ -1,0 +1,318 @@
+import { type JSX, mount, signal, Text, View } from "nsh";
+import {
+  cacheControl,
+  connectEventSource,
+  createClient,
+  createEtagFetcher,
+  download,
+  type HttpError,
+  type HttpRequest,
+  mockTransport,
+  type Transport,
+  uploadBytes,
+} from "nsh-http";
+
+const BASE = "http://127.0.0.1:8123";
+const EVENT_STREAM = { "content-type": "text/event-stream" };
+
+function Row(props: { id: string; label: string; onPress?: () => void }) {
+  return (
+    <Text testID={props.id} role={props.onPress ? "button" : undefined} onPress={props.onPress}>
+      {props.label}
+    </Text>
+  );
+}
+
+function kindOf(error: unknown): string {
+  return (error as HttpError).kind ?? (error as Error).name;
+}
+
+function later<T>(ms: number, value: T): Promise<T> {
+  return new Promise((resolve) => setTimeout(() => resolve(value), ms));
+}
+
+function never(request: HttpRequest): Promise<Response> {
+  return new Promise((_, reject) => {
+    request.signal?.addEventListener("abort", () => reject(request.signal!.reason), { once: true });
+  });
+}
+
+function lateUnauthorized(report: (line: string) => void): void {
+  let generation = 0;
+  let refreshes = 0;
+  const client = createClient({
+    baseUrl: BASE,
+    tokenProvider: {
+      token: () => `token-${generation}`,
+      refresh: () => {
+        refreshes += 1;
+        generation += 1;
+        return `token-${generation}`;
+      },
+    },
+    transport: (request) => {
+      const stale = request.headers.authorization === "Bearer token-0";
+      const status = stale ? 401 : 200;
+      return later(stale ? (request.url.endsWith("/slow") ? 100 : 10) : 0, new Response("null", { status }));
+    },
+  });
+  Promise.all([client.get("/fast"), client.get("/slow")]).then(
+    () => report(`refreshes ${refreshes}`),
+    (error) => report(`failed ${kindOf(error)}`),
+  );
+}
+
+function refreshedValue(report: (line: string) => void): void {
+  const client = createClient({
+    baseUrl: BASE,
+    tokenProvider: { token: () => "old", refresh: () => "new" },
+    transport: (request) =>
+      Promise.resolve(new Response("null", { status: request.headers.authorization === "Bearer new" ? 200 : 401 })),
+  });
+  client.get("/private").then(
+    () => report("replayed"),
+    (error) => report(`failed ${kindOf(error)}`),
+  );
+}
+
+function keptEventId(report: (line: string) => void): void {
+  const bodies = ["id: 41\ndata: a\n\n", ": keep-alive\n\n"];
+  const sent: string[] = [];
+  const client = createClient({
+    transport: (request) => {
+      sent.push(request.headers["last-event-id"] ?? "none");
+      if (sent.length > bodies.length) {
+        report(`ids ${sent.join(",")}`);
+        return never(request);
+      }
+      return Promise.resolve(new Response(bodies[sent.length - 1], { headers: EVENT_STREAM }));
+    },
+  });
+  connectEventSource(client, BASE, () => {}, { reconnect: { maxRetries: 5, delayMs: 100, jitter: 0 } });
+}
+
+function refusedStream(report: (line: string) => void): void {
+  let calls = 0;
+  const client = createClient({
+    transport: () => {
+      calls += 1;
+      return Promise.reject(Object.assign(new Error("not granted"), { code: "ERR_ACCESS_DENIED" }));
+    },
+  });
+  const seen: string[] = [];
+  connectEventSource(client, BASE, () => {}, {
+    reconnect: { maxRetries: 3, delayMs: 100, jitter: 0 },
+    onError: (error) => seen.push(error.kind),
+  });
+  setTimeout(() => report(`calls ${calls} ${seen.join(",")}`), 1000);
+}
+
+function cancelledBackoff(report: (line: string) => void): void {
+  const controller = new AbortController();
+  const client = createClient({
+    transport: () => Promise.resolve(new Response(null, { status: 503, headers: { "retry-after": "3600" } })),
+  });
+  client
+    .get(BASE, { signal: controller.signal, retry: { maxRetries: 1, maxDelayMs: 3_600_000 } })
+    .then(() => report("answered"), (error) => report(kindOf(error)));
+  setTimeout(() => controller.abort(), 50);
+}
+
+function cappedRetryAfter(report: (line: string) => void): void {
+  let calls = 0;
+  const client = createClient({
+    transport: () => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1 ? new Response(null, { status: 503, headers: { "retry-after": "3600" } }) : new Response("null"),
+      );
+    },
+  });
+  client
+    .get(BASE, { retry: { maxRetries: 1, maxDelayMs: 2000, jitter: 0 } })
+    .then(() => report("answered"), (error) => report(kindOf(error)));
+}
+
+function brokenBody(report: (line: string) => void): void {
+  const client = createClient({
+    transport: () =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.error(new DOMException("the deadline passed", "TimeoutError"));
+            },
+          }),
+        ),
+      ),
+  });
+  client.get(BASE, { retry: { maxRetries: 0 } }).then(() => report("answered"), (error) => report(kindOf(error)));
+}
+
+function silentServer(report: (line: string) => void): void {
+  const client = createClient({ transport: never });
+  client.get(BASE, { retry: { maxRetries: 0 } }).then(() => report("answered"), (error) => report(kindOf(error)));
+}
+
+function platformTimeout(report: (line: string) => void): void {
+  const client = createClient({
+    transport: () => Promise.reject(new TypeError("Network request failed: The request timed out.")),
+  });
+  client.get(BASE, { retry: { maxRetries: 0 } }).then(() => report("answered"), (error) => report(kindOf(error)));
+}
+
+function idleStream(report: (line: string) => void): void {
+  let calls = 0;
+  const client = createClient({
+    transport: (request) => {
+      calls += 1;
+      if (calls === 2) report("reconnected");
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              request.signal?.addEventListener("abort", () => controller.error(request.signal!.reason), { once: true });
+            },
+          }),
+          { headers: EVENT_STREAM },
+        ),
+      );
+    },
+  });
+  connectEventSource(client, BASE, () => {});
+}
+
+function defaultRetries(report: (line: string) => void): void {
+  let calls = 0;
+  const client = createClient({
+    transport: () => {
+      calls += 1;
+      return Promise.resolve(calls === 1 ? new Response(null, { status: 503 }) : new Response("null"));
+    },
+  });
+  client.get(BASE).then(() => report(`answered after ${calls}`), (error) => report(kindOf(error)));
+}
+
+function joinedSend(report: (line: string) => void): void {
+  const client = createClient({
+    baseUrl: BASE,
+    transport: (request) => {
+      report(`url ${request.url}`);
+      return Promise.resolve(new Response("null"));
+    },
+  });
+  client.send({ method: "GET", url: "/relative" }).catch((error) => report(kindOf(error)));
+}
+
+function failedUpload(report: (line: string) => void): void {
+  const phases: string[] = [];
+  const client = createClient({ transport: () => Promise.resolve(new Response(null, { status: 500 })) });
+  uploadBytes(
+    client,
+    BASE,
+    { contentType: "application/octet-stream", boundary: "b", bytes: new Uint8Array([1, 2, 3]) },
+    { onProgress: (progress) => phases.push(progress.phase) },
+  ).then(() => report("answered"), () => report(`phases ${phases.join(",")}`));
+}
+
+function slowDownload(report: (line: string) => void): void {
+  const client = createClient({
+    transport: () => {
+      let sent = 0;
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (sent === 3) return controller.close();
+              sent += 1;
+              await later(500, null);
+              controller.enqueue(new Uint8Array(10));
+            },
+          }),
+        ),
+      );
+    },
+    observe: (event) => report(`event ${event.durationMs >= 1500} ${event.responseBytes}`),
+  });
+  download(client, BASE).catch((error) => report(kindOf(error)));
+}
+
+function notModified(report: (line: string) => void): void {
+  const client = createClient({
+    transport: () => Promise.resolve(new Response(null, { status: 304 })),
+    observe: (event) => report(`error ${event.error}`),
+  });
+  client.send({ method: "GET", url: BASE }).catch((error) => report(kindOf(error)));
+}
+
+function noStore(report: (line: string) => void): void {
+  const seen: string[] = [];
+  const client = createClient({
+    transport: (request) => {
+      seen.push(request.headers["if-none-match"] ?? "none");
+      return Promise.resolve(new Response('"v"', { headers: { etag: '"a"', "cache-control": "no-store" } }));
+    },
+  });
+  const fetcher = createEtagFetcher<string>({ client, path: () => BASE });
+  fetcher({ key: "k" })
+    .then(() => fetcher({ key: "k" }))
+    .then(
+      () => report(`sent ${seen.join(",")} ${cacheControl({ "cache-control": "no-store" }).noStore}`),
+      (error) => report(kindOf(error)),
+    );
+}
+
+function delayedMock(report: (line: string) => void): void {
+  const client = createClient({
+    transport: mockTransport({ [`GET ${BASE}`]: { body: { ok: true }, delay: 1000 } }) as Transport,
+  });
+  client
+    .get(BASE, { timeoutMs: 100, retry: { maxRetries: 0 } })
+    .then(() => report("answered"), (error) => report(kindOf(error)));
+}
+
+const cases: Record<string, (report: (line: string) => void) => void> = {
+  lateUnauthorized,
+  refreshedValue,
+  keptEventId,
+  refusedStream,
+  cancelledBackoff,
+  cappedRetryAfter,
+  brokenBody,
+  silentServer,
+  platformTimeout,
+  idleStream,
+  defaultRetries,
+  joinedSend,
+  failedUpload,
+  slowDownload,
+  notModified,
+  noStore,
+  delayedMock,
+};
+
+function Case(props: { name: string }): JSX.Element {
+  const line = signal("waiting");
+  cases[props.name]((text) => line.set(text));
+  return <Row id="result" label={`result ${line()}`} />;
+}
+
+function App() {
+  const chosen = signal<string | null>(null);
+  return (
+    <View class="flex-1 gap-2 p-4">
+      <If
+        when={chosen()}
+        else={
+          <Each of={Object.keys(cases)}>
+            {(name) => <Row id={`case-${name()}`} label={name()} onPress={() => chosen.set(name())} />}
+          </Each>
+        }
+      >
+        {(name) => <Case name={name()} />}
+      </If>
+    </View>
+  );
+}
+
+mount(App);
