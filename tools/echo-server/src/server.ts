@@ -303,7 +303,7 @@ async function routeRequest(ctx: Ctx, state: AppState): Promise<Response> {
 
 function createFetchHandler(state: AppState, log: JsonLog) {
   return async (request: Request): Promise<Response> => {
-    const url = new URL(request.url);
+    const url = new URL(request.url, `http://${HOST}`);
     const id = crypto.randomUUID();
     const startedAt = performance.now();
     const quiet = url.pathname === "/log" || request.method === "OPTIONS";

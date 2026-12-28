@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { mkdtemp } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { readFileSync } from "node:fs";
+import { connect } from "node:net";
 import { start, type EchoServerHandle } from "../src/server";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -45,7 +46,27 @@ function parseSse(raw: string): { id: number; data: Record<string, unknown> }[] 
     }));
 }
 
+function rawRequest(request: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let reply = "";
+    const socket = connect(srv.port, "127.0.0.1", () => socket.write(request));
+    socket.setEncoding("utf8");
+    socket.setTimeout(3000, () => socket.destroy(new Error("no reply")));
+    socket.on("data", (chunk) => (reply += chunk));
+    socket.on("end", () => resolve(reply));
+    socket.on("error", reject);
+  });
+}
+
 describe("simple routes", () => {
+  test("an HTTP/1.0 request without a Host header is answered and logged", async () => {
+    const reply = await rawRequest("GET /hostless HTTP/1.0\r\n\r\n");
+    expect(reply).toStartWith("HTTP/1.1 404");
+    expect(reply).toContain('{"error":"not_found","path":"/hostless"}');
+    await srv.flushLog();
+    lastStart("/hostless");
+  });
+
   test("/health -> 200 {ok:true}", async () => {
     const res = await fetch(`${base}/health`);
     expect(res.status).toBe(200);
