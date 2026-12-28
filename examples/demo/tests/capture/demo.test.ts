@@ -41,6 +41,7 @@ async function shot(app: App, path: string): Promise<void> {
 test("captures the demo screens", async () => {
   const app = await open("../../App.tsx", { network: "live" });
   if (!(await settled(app))) return;
+  await app.waitFor("text:/^base (http|none)/", { timeout: 8000 });
   if (app.shows(NONE)) {
     console.log("SKIP (capture): no echo server answering in the port window 127.0.0.1:8123..8132");
     return;
