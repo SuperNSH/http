@@ -9,6 +9,7 @@ const CANDIDATES = [
   ...Array.from({ length: WINDOW_END - WINDOW_START + 1 }, (_, i) => `http://10.0.2.2:${WINDOW_START + i}`),
 ];
 const PROBE_TIMEOUT = 500;
+const PROBE_RETRY = 2_000;
 
 function CallRow(props: { event: () => NetworkEvent }) {
   return (
@@ -50,7 +51,7 @@ function App() {
     client.get("/fast").catch(() => undefined);
   };
 
-  void (async () => {
+  const discover = async () => {
     const probe = instrumentedFetch({ onEvent: ingest, initiator: "probe" });
     for (const candidate of CANDIDATES) {
       try {
@@ -65,7 +66,9 @@ function App() {
       }
     }
     base.set(null);
-  })();
+    setTimeout(discover, PROBE_RETRY);
+  };
+  void discover();
 
   Storage.setItem("platform", platform.os).catch(() => undefined);
 
