@@ -28,7 +28,7 @@ export interface DownloadResult {
 export async function download(client: HttpClient, path: string, options: DownloadOptions = {}): Promise<DownloadResult> {
   const response = await client.send(
     { method: "GET", url: client.url(path), headers: options.headers ?? {} },
-    { signal: options.signal, timeoutMs: options.timeoutMs, retry: options.retry },
+    { signal: options.signal, timeoutMs: options.timeoutMs, retry: options.retry, transfer: true },
   );
   const totalBytes = contentLengthOf(response);
   const onProgress = options.onProgress ?? noProgress;
@@ -94,13 +94,18 @@ export async function streamRequest<T = unknown>(
   const body = source instanceof ReadableStream ? source : byteStream(source);
   const response = await client.send(
     { method, url: client.url(path), headers: options.headers ?? {}, body },
-    { signal: options.signal, timeoutMs: options.timeoutMs },
+    { signal: options.signal, timeoutMs: options.timeoutMs, transfer: true },
   );
   return decodeJson<T>(response);
 }
 
 export async function decodeJson<T>(response: Response): Promise<T> {
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (cause) {
+    throw errorFromRejection(cause);
+  }
   if (!response.ok) {
     throw new HttpError("http-status", `HTTP ${response.status}`, { status: response.status, body: parseMaybeJson(text) });
   }

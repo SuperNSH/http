@@ -45,6 +45,22 @@ test("the filter narrows the calls by host or path", async () => {
   expect(app.shows("text:No calls match \"zzz\"")).toBe(true);
 });
 
+test("the monitor tries again until a server answers", async () => {
+  let calls = 0;
+  const app = await open("../../App.tsx", {
+    clock: {},
+    network: {
+      ...STUBS,
+      [`GET ${BASE}/health`]: () => {
+        calls += 1;
+        return calls === 1 ? { error: "network is unreachable" } : { body: { ok: true } };
+      },
+    },
+  });
+  await app.waitFor("text:/No echo server answered/");
+  await app.waitFor(`text:Recording calls on ${BASE}`);
+});
+
 test("when no echo server answers, the screen says so and records the failed probes", async () => {
   const app = await open("../../App.tsx", { clock: {}, network: {} });
   await app.waitFor("text:/No echo server answered/");

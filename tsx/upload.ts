@@ -1,3 +1,4 @@
+import { platform } from "nsh";
 import type { HttpClient } from "./client";
 import { concatBytes, decodeJson } from "./streaming";
 
@@ -9,7 +10,7 @@ export interface UploadPart {
 }
 
 export interface UploadProgress {
-  phase: "encoded" | "sent";
+  phase: "encoded" | "sending" | "sent";
   sentBytes: number | null;
   totalBytes: number | null;
 }
@@ -20,6 +21,7 @@ export interface UploadOptions {
   signal?: AbortSignal;
   timeoutMs?: number | null;
   onProgress?: (progress: UploadProgress) => void;
+  chunkBytes?: number;
 }
 
 export function formDataOf(parts: UploadPart[]): FormData {
@@ -144,7 +146,11 @@ export async function uploadBytes<T = unknown>(
   encoding: MultipartEncoding,
   options: UploadOptions = {},
 ): Promise<T> {
-  return uploadBody<T>(client, path, encoding.bytes, { "content-type": encoding.contentType }, encoding.bytes.byteLength, options);
+  const total = encoding.bytes.byteLength;
+  const replayBody = chunked(options) ? () => countedChunks(encoding.bytes, options) : undefined;
+  const body = replayBody?.() ?? encoding.bytes;
+  const headers = { "content-type": encoding.contentType };
+  return uploadBody<T>(client, path, body, headers, total, options, replayBody);
 }
 
 export async function uploadMultipart<T = unknown>(
@@ -153,7 +159,33 @@ export async function uploadMultipart<T = unknown>(
   parts: UploadPart[],
   options: UploadOptions = {},
 ): Promise<T> {
+  if (chunked(options)) return uploadBytes<T>(client, path, await encodeMultipart(parts), options);
   return uploadBody<T>(client, path, formDataOf(parts), {}, null, options);
+}
+
+function chunked(options: UploadOptions): boolean {
+  return (options.chunkBytes ?? 0) >= 1 && platform.os !== "web";
+}
+
+function countedChunks(bytes: Uint8Array, options: UploadOptions): ReadableStream<Uint8Array> {
+  const size = Math.floor(options.chunkBytes!);
+  const onProgress = options.onProgress ?? noProgress;
+  let offset = 0;
+  return new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (offset > 0) onProgress({ phase: "sending", sentBytes: offset, totalBytes: bytes.byteLength });
+        if (offset >= bytes.byteLength) {
+          controller.close();
+          return;
+        }
+        const chunk = bytes.slice(offset, offset + size);
+        offset += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 async function uploadBody<T>(
@@ -163,14 +195,15 @@ async function uploadBody<T>(
   headers: Record<string, string>,
   encodedBytes: number | null,
   options: UploadOptions,
+  replayBody?: () => BodyInit,
 ): Promise<T> {
   const onProgress = options.onProgress ?? noProgress;
   onProgress({ phase: "encoded", sentBytes: encodedBytes, totalBytes: encodedBytes });
   const response = await client.send(
     { method: options.method ?? "POST", url: client.url(path), headers: { ...headers, ...options.headers }, body },
-    { signal: options.signal, timeoutMs: options.timeoutMs },
+    { signal: options.signal, timeoutMs: options.timeoutMs, transfer: true, replayBody },
   );
-  onProgress({ phase: "sent", sentBytes: encodedBytes, totalBytes: encodedBytes });
+  if (response.ok) onProgress({ phase: "sent", sentBytes: encodedBytes, totalBytes: encodedBytes });
   return decodeJson<T>(response);
 }
 

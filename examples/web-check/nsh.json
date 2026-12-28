@@ -1,0 +1,17 @@
+{
+  "name": "nsh-http web check",
+  "id": "dev.supernsh.http.webcheck",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": {
+    "network": {
+      "hosts": ["127.0.0.1"]
+    }
+  },
+  "dependencies": {
+    "nsh-http": {
+      "path": "../.."
+    }
+  }
+}

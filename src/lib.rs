@@ -25,7 +25,9 @@ pub mod prelude {
 }
 
 pub use crate::auth::TokenProvider;
-pub use crate::client::{CallOptions, HttpClient, HttpClientBuilder, NshTransport, Transport};
+pub use crate::client::{
+    CallOptions, DEFAULT_TIMEOUT_MS, HttpClient, HttpClientBuilder, NshTransport, Transport,
+};
 pub use crate::error::Error;
 pub use crate::etag::{ConditionalGet, etag_of, max_age_ms};
 pub use crate::middleware::{BoxFuture, Middleware, Next, Request, Response};
@@ -35,6 +37,6 @@ pub use crate::retry::{
     RetryPolicy, format_http_date, is_idempotent, parse_http_date, parse_retry_after,
 };
 
-// An nshm needs a #[native_module]; this crate's API is Rust and TSX, so the set registers nothing.
+// why: an nsh module needs a #[native_module] item, even one that registers nothing.
 #[native_module("nsh-http/native")]
 fn native(_registry: &mut Registry) {}

@@ -1,23 +1,30 @@
+import { platform } from "nsh";
 import type { TokenProvider } from "./auth";
 import { errorFromRejection, HttpError } from "./errors";
 import type { Transport } from "./mock";
 import { composeMiddleware, type HttpRequest, type Middleware } from "./middleware";
 import type { Observer } from "./monitor";
-import { retryAfterMs, retryDelayMs, type RetryPolicy } from "./retry";
+import { policedFetch } from "./policy";
+import { defaultRetry, isRetryableStatus, retriesMethod, retryAfterMs, retryWaitMs, type RetryPolicy } from "./retry";
+import { abortable, pause } from "./wait";
+
+export const DEFAULT_TIMEOUT_MS = 300_000;
+const REFRESH_TIMEOUT_MS = 60_000;
 
 const textEncoder = new TextEncoder();
-const IDEMPOTENT = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"]);
+const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 let nextEventId = 1;
 
 export interface ClientOptions {
   baseUrl?: string;
   headers?: Record<string, string>;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
   retry?: RetryPolicy;
   middleware?: Middleware[];
   tokenProvider?: TokenProvider;
   observe?: Observer;
   transport?: Transport;
+  initiator?: string;
 }
 
 export type QueryParamValue = string | number | boolean | null | undefined | (string | number | boolean)[];
@@ -33,30 +40,48 @@ export interface RequestOptions {
   body?: BodyInit | null;
   json?: unknown;
   retry?: RetryPolicy;
+  initiator?: string;
 }
 
 export interface SendOptions {
   signal?: AbortSignal;
   timeoutMs?: number | null;
   retry?: RetryPolicy;
+  initiator?: string;
+  transfer?: boolean;
+  replayBody?: () => BodyInit;
+}
+
+interface Attempt {
+  request: HttpRequest;
+  initiator: string | null;
+  startedAtMs: number;
+  started: number;
+  requestBytes: number | null;
 }
 
 export class HttpClient {
   readonly baseUrl: string;
 
   private readonly headers: Record<string, string>;
-  private readonly timeoutMs: number | undefined;
-  private readonly retry: RetryPolicy | undefined;
+  private readonly timeoutMs: number | null;
+  private readonly appTimeoutMs: number | null;
+  private readonly retry: RetryPolicy;
+  private readonly initiator: string | null;
   private readonly tokenProvider: TokenProvider | undefined;
   private readonly observe: Observer | undefined;
   private readonly composed: (request: HttpRequest) => Promise<Response>;
-  private refreshing: Promise<string | null> | null = null;
+  private refreshing: Promise<void> | null = null;
+  private refreshes = 0;
+  private latestToken: string | null = null;
 
   constructor(options: ClientOptions) {
     this.baseUrl = options.baseUrl ?? "";
     this.headers = options.headers ?? {};
-    this.timeoutMs = options.timeoutMs;
-    this.retry = options.retry;
+    this.timeoutMs = options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : options.timeoutMs;
+    this.appTimeoutMs = options.timeoutMs ?? null;
+    this.retry = options.retry ?? defaultRetry;
+    this.initiator = options.initiator ?? null;
     this.tokenProvider = options.tokenProvider;
     this.observe = options.observe;
     this.composed = composeMiddleware(options.middleware ?? [], options.transport ?? fetchTransport);
@@ -68,7 +93,11 @@ export class HttpClient {
     if (params !== undefined) {
       expanded = expanded.replace(/\{(\w+)\}/g, (_match, name: string) => {
         if (!(name in params)) throw new Error(`missing path parameter {${name}}`);
-        return encodeURIComponent(String(params[name]));
+        const value = String(params[name]);
+        if (value === "." || value === "..") {
+          throw new HttpError("network", `the path parameter {${name}} cannot be "." or ".."`);
+        }
+        return encodeURIComponent(value);
       });
     }
     const joined = /^[a-z][a-z0-9+.-]*:\/\//i.test(expanded)
@@ -79,37 +108,39 @@ export class HttpClient {
   }
 
   get<T>(path: string, options?: RequestOptions): Promise<T> {
-    return this.decode<T>(this.request("GET", path, options), options);
+    return this.decode<T>("GET", path, options);
   }
 
   post<T>(path: string, options?: RequestOptions): Promise<T> {
-    return this.decode<T>(this.request("POST", path, options), options);
+    return this.decode<T>("POST", path, options);
   }
 
   put<T>(path: string, options?: RequestOptions): Promise<T> {
-    return this.decode<T>(this.request("PUT", path, options), options);
+    return this.decode<T>("PUT", path, options);
   }
 
   patch<T>(path: string, options?: RequestOptions): Promise<T> {
-    return this.decode<T>(this.request("PATCH", path, options), options);
+    return this.decode<T>("PATCH", path, options);
   }
 
   delete<T>(path: string, options?: RequestOptions): Promise<T> {
-    return this.decode<T>(this.request("DELETE", path, options), options);
+    return this.decode<T>("DELETE", path, options);
   }
 
   send(
     request: { method: string; url: string; headers?: Record<string, string>; body?: BodyInit | null },
     options: SendOptions = {},
   ): Promise<Response> {
+    const scheme = /^[a-z][a-z0-9+.-]*:/i;
+    const url = scheme.test(this.baseUrl) && !scheme.test(request.url) ? this.url(request.url) : request.url;
     return this.execute(
-      { method: request.method, url: request.url, headers: request.headers ?? {}, body: request.body ?? null },
+      { method: request.method, url, headers: request.headers ?? {}, body: request.body ?? null },
       options,
       true,
     ).then(({ response }) => response);
   }
 
-  private request(method: string, path: string, options: RequestOptions = {}): HttpRequest {
+  private request(method: string, path: string, options: RequestOptions): HttpRequest {
     let body = options.body ?? null;
     const headers: Record<string, string> = {};
     if (options.json !== undefined) {
@@ -119,146 +150,232 @@ export class HttpClient {
     return {
       method,
       url: this.url(path, options),
-      headers: { ...headers, ...options.headers },
+      headers: mergeHeaders(headers, options.headers ?? {}),
       body,
     };
   }
 
-  private decode<T>(request: HttpRequest, options: RequestOptions = {}): Promise<T> {
-    return this.execute(request, options, false).then(({ response, value }) => {
-      if (response.status === 204) return undefined as T;
-      return value as T;
-    });
+  private async decode<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+    const { response, value } = await this.execute(this.request(method, path, options), options, false);
+    if (response.status === 204) return undefined as T;
+    return value as T;
   }
 
   private async execute(
     request: HttpRequest,
     call: SendOptions,
     stream: boolean,
-  ): Promise<{ response: Response; text: string | null; value: unknown }> {
+  ): Promise<{ response: Response; value: unknown }> {
     const policy = call.retry ?? this.retry;
-    const replayable = !(request.body instanceof ReadableStream);
-    const canRetry = policy !== undefined && policy.maxRetries > 0 && replayable && IDEMPOTENT.has(request.method);
-    const timeout = call.timeoutMs === undefined ? this.timeoutMs : call.timeoutMs;
+    const replayable = call.replayBody !== undefined || !(request.body instanceof ReadableStream);
+    const canRetry = replayable && retriesMethod(policy, request.method);
+    const defaultTimeout = call.transfer ? this.appTimeoutMs : this.timeoutMs;
+    const timeout = call.timeoutMs === undefined ? defaultTimeout : call.timeoutMs;
+    const initiator = call.initiator ?? this.initiator;
+    const requestBytes = requestBytesOf(request.body);
     let attempt = 0;
+    let replayToken: string | null = null;
     let refreshed = false;
+    let bodySent = false;
+    const retries = (error: HttpError): boolean =>
+      canRetry && attempt < policy.maxRetries && (error.kind === "network" || error.kind === "timeout");
+    const backOff = async (ms: number): Promise<void> => {
+      try {
+        await pause(ms, call.signal);
+      } catch (cause) {
+        throw this.classify(cause, call.signal);
+      }
+      attempt += 1;
+    };
     for (;;) {
-      const headers: Record<string, string> = { ...this.headers, ...request.headers };
-      if (this.tokenProvider !== undefined && headers.authorization === undefined) {
-        const token = await this.tokenProvider.token();
+      const headers = mergeHeaders(this.headers, request.headers);
+      const refreshesSeen = this.refreshes;
+      const signal = composeSignal(call.signal, timeout);
+      let authorized = false;
+      if (this.tokenProvider !== undefined && !hasHeader(headers, "authorization")) {
+        authorized = true;
+        const tokenSignal = call.transfer ? composeSignal(call.signal, timeout ?? this.timeoutMs) : signal;
+        let token: string | null;
+        try {
+          token = replayToken ?? (await abortable(Promise.resolve(this.tokenProvider.token()), tokenSignal));
+        } catch (cause) {
+          const error = this.classify(cause, call.signal);
+          if (!retries(error)) throw error;
+          await backOff(retryWaitMs(policy, attempt, null));
+          continue;
+        }
         if (token !== null) headers.authorization = `Bearer ${token}`;
       }
-      const attemptRequest: HttpRequest = { ...request, headers, signal: composeSignal(call.signal, timeout) };
-      const started = performance.now();
-      const startedAtMs = Date.now();
-      const requestBytes = requestBytesOf(request.body);
+      const body = bodySent && call.replayBody !== undefined ? call.replayBody() : request.body;
+      bodySent = true;
+      const current: Attempt = {
+        request: { ...request, body, headers, signal },
+        initiator,
+        startedAtMs: Date.now(),
+        started: performance.now(),
+        requestBytes,
+      };
       let response: Response;
       try {
-        response = await this.composed(attemptRequest);
+        response = await abortable(this.composed(current.request), signal);
       } catch (cause) {
         const error = this.classify(cause, call.signal);
-        this.emit(attemptRequest, startedAtMs, requestBytes, {
-          status: null,
-          ttfbMs: null,
-          durationMs: Math.round(performance.now() - started),
-          responseBytes: null,
-          error: error.message,
-        });
-        if (canRetry && attempt < policy.maxRetries && error.kind === "network") {
-          await sleep(retryDelayMs(policy, attempt));
-          attempt += 1;
-          continue;
-        }
-        throw error;
-      }
-      const ttfbMs = Math.round(performance.now() - started);
-      if (response.status === 401 && this.tokenProvider !== undefined && !refreshed && replayable) {
-        refreshed = true;
-        await this.refreshToken();
-        await response.text();
+        this.emit(current, { status: null, ttfbMs: null, responseBytes: null, error: error.message });
+        if (!retries(error)) throw error;
+        await backOff(retryWaitMs(policy, attempt, null));
         continue;
       }
-      const retrying = canRetry && attempt < policy.maxRetries && (response.status === 429 || response.status >= 500);
-      const wait = retrying
-        ? Math.max(retryDelayMs(policy, attempt), retryAfterMs(response.headers.get("retry-after"), Date.now()) ?? 0)
-        : 0;
-      if (stream) {
-        this.emit(attemptRequest, startedAtMs, requestBytes, {
-          status: response.status,
-          ttfbMs,
-          durationMs: ttfbMs,
-          responseBytes: contentLength(response),
-          error: response.ok ? null : `HTTP ${response.status}`,
-        });
-        if (retrying) {
-          await response.text();
-          if (wait > 0) await sleep(wait);
-          attempt += 1;
-          continue;
+      const ttfbMs = elapsedMs(current);
+      const status = response.status;
+      const statusError = response.ok || status === 304 ? null : `HTTP ${status}`;
+      const replaying = status === 401 && authorized && !refreshed && replayable;
+      const retrying = !replaying && canRetry && attempt < policy.maxRetries && isRetryableStatus(status);
+      if (replaying || (stream && retrying)) {
+        this.emit(current, { status, ttfbMs, responseBytes: contentLength(response), error: statusError });
+        const wait = retryWaitMs(policy, attempt, retryAfterMs(response.headers.get("retry-after"), Date.now()));
+        await discard(response);
+        if (replaying) {
+          refreshed = true;
+          if (refreshesSeen === this.refreshes) await this.awaitRefresh(timeout, call.signal);
+          replayToken = this.latestToken;
+          attempt = 0;
+        } else {
+          await backOff(wait);
         }
-        return { response, text: null, value: undefined };
+        continue;
       }
-      const text = await response.text();
-      const durationMs = Math.round(performance.now() - started);
+      if (stream) {
+        return { response: this.observed(response, current, ttfbMs, statusError, call.signal), value: undefined };
+      }
+      let text: string;
+      try {
+        text = await abortable(response.text(), signal);
+      } catch (cause) {
+        const error = this.classify(cause, call.signal);
+        this.emit(current, { status, ttfbMs, responseBytes: null, error: error.message });
+        if (!retries(error)) throw error;
+        await backOff(retryWaitMs(policy, attempt, null));
+        continue;
+      }
       let value: unknown = undefined;
-      let errorMessage: string | null = null;
+      let failure: string | null = null;
       if (response.ok) {
         try {
           value = text === "" ? undefined : JSON.parse(text);
         } catch {
-          errorMessage = `decode failure: ${text.slice(0, 120)}`;
+          failure = `decode failure: ${text.slice(0, 120)}`;
         }
       } else {
-        errorMessage = `HTTP ${response.status}`;
+        failure = `HTTP ${status}`;
       }
-      this.emit(attemptRequest, startedAtMs, requestBytes, {
-        status: response.status,
+      this.emit(current, {
+        status,
         ttfbMs,
-        durationMs,
         responseBytes: contentLength(response) ?? byteLengthOf(text),
-        error: errorMessage,
+        error: status === 304 ? null : failure,
       });
       if (retrying) {
-        if (wait > 0) await sleep(wait);
-        attempt += 1;
+        await backOff(retryWaitMs(policy, attempt, retryAfterMs(response.headers.get("retry-after"), Date.now())));
         continue;
       }
-      if (errorMessage !== null) {
+      if (failure !== null) {
         throw response.ok
-          ? new HttpError("decode", errorMessage)
-          : new HttpError("http-status", errorMessage, { status: response.status, body: parseMaybeJson(text) });
+          ? new HttpError("decode", failure)
+          : new HttpError("http-status", failure, { status, body: parseMaybeJson(text) });
       }
-      return { response, text, value };
+      return { response, value };
     }
   }
 
   private classify(cause: unknown, caller: AbortSignal | undefined): HttpError {
-    const message = (cause as { message?: string } | null | undefined)?.message ?? String(cause);
-    if (caller?.aborted) return new HttpError("cancelled", `cancelled: ${message}`);
-    if ((cause as { name?: string } | null | undefined)?.name === "TimeoutError") {
-      return new HttpError("timeout", `timed out: ${message}`);
+    if (caller?.aborted) {
+      const message = (cause as { message?: string } | null | undefined)?.message ?? String(cause);
+      return new HttpError("cancelled", `cancelled: ${message}`);
     }
     return errorFromRejection(cause);
   }
 
-  private refreshToken(): Promise<string | null> {
-    this.refreshing ??= Promise.resolve(this.tokenProvider!.refresh()).then((token) => {
-      this.refreshing = null;
-      return token;
-    }, (cause) => {
-      this.refreshing = null;
-      throw cause;
+  private async awaitRefresh(timeout: number | null | undefined, caller: AbortSignal | undefined): Promise<void> {
+    const flight = (this.refreshing ??= this.startRefresh());
+    try {
+      await abortable(flight, composeSignal(caller, timeout));
+    } catch (cause) {
+      throw this.classify(cause, caller);
+    }
+  }
+
+  private startRefresh(): Promise<void> {
+    const answer = Promise.resolve().then(() => this.tokenProvider!.refresh());
+    const flight = abortable(answer, AbortSignal.timeout(REFRESH_TIMEOUT_MS)).then(
+      (token) => {
+        this.refreshing = null;
+        this.refreshes += 1;
+        this.latestToken = typeof token === "string" ? token : null;
+      },
+      (cause) => {
+        this.refreshing = null;
+        throw cause;
+      },
+    );
+    flight.catch(() => {});
+    return flight;
+  }
+
+  private observed(
+    response: Response,
+    attempt: Attempt,
+    ttfbMs: number,
+    statusError: string | null,
+    caller: AbortSignal | undefined,
+  ): Response {
+    if (this.observe === undefined) return response;
+    const status = response.status;
+    const body = response.body;
+    const endless = (response.headers.get("content-type") ?? "").includes("text/event-stream");
+    if (body === null || endless || statusError !== null || status < 200 || status > 599 || NULL_BODY_STATUSES.has(status)) {
+      this.emit(attempt, { status, ttfbMs, responseBytes: contentLength(response), error: statusError });
+      return response;
+    }
+    const reader = body.getReader();
+    let received = 0;
+    let finished = false;
+    const finish = (error: string | null): void => {
+      if (finished) return;
+      finished = true;
+      this.emit(attempt, { status, ttfbMs, responseBytes: received, error });
+    };
+    const counted = new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        try {
+          const next = await reader.read();
+          if (next.done) {
+            finish(null);
+            controller.close();
+            return;
+          }
+          received += next.value.byteLength;
+          controller.enqueue(next.value);
+        } catch (cause) {
+          finish(this.classify(cause, caller).message);
+          controller.error(cause);
+        }
+      },
+      cancel: (reason) => {
+        finish(null);
+        return reader.cancel(reason);
+      },
     });
-    return this.refreshing;
+    const wrapped = new Response(counted, { status, statusText: response.statusText, headers: response.headers });
+    Object.defineProperty(wrapped, "url", { value: response.url, configurable: true });
+    return wrapped;
   }
 
   private emit(
-    request: HttpRequest,
-    startedAtMs: number,
-    requestBytes: number | null,
-    values: { status: number | null; ttfbMs: number | null; durationMs: number; responseBytes: number | null; error: string | null },
+    attempt: Attempt,
+    values: { status: number | null; ttfbMs: number | null; responseBytes: number | null; error: string | null },
   ): void {
     if (this.observe === undefined) return;
+    const { request } = attempt;
     let host = "";
     let path = request.url;
     try {
@@ -274,27 +391,31 @@ export class HttpClient {
       host,
       path,
       status: values.status,
-      startedAtMs,
-      durationMs: values.durationMs,
+      startedAtMs: attempt.startedAtMs,
+      durationMs: elapsedMs(attempt),
       ttfbMs: values.ttfbMs,
-      requestBytes,
+      requestBytes: attempt.requestBytes,
       responseBytes: values.responseBytes,
       error: values.error,
-      initiator: null,
+      initiator: attempt.initiator,
     });
     nextEventId += 1;
   }
 }
 
-const fetchTransport: Transport = (request) => {
+const fetchTransport: Transport = async (request) => {
   const init: RequestInit = {
     method: request.method,
     headers: request.headers,
     body: request.body ?? null,
     signal: request.signal,
   };
-  if (request.body instanceof ReadableStream) init.duplex = "half";
-  return fetch(request.url, init);
+  const web = platform.os === "web";
+  if (request.body instanceof ReadableStream) {
+    if (web) init.body = await new Response(request.body).arrayBuffer();
+    else init.duplex = "half";
+  }
+  return web ? policedFetch(request.url, init) : fetch(request.url, init);
 };
 
 export function createClient(options: ClientOptions): HttpClient {
@@ -346,6 +467,29 @@ function parseMaybeJson(text: string): unknown {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function elapsedMs(attempt: Attempt): number {
+  return Math.round(performance.now() - attempt.started);
+}
+
+function mergeHeaders(base: Record<string, string>, extra: Record<string, string>): Record<string, string> {
+  const merged = { ...base };
+  for (const [name, value] of Object.entries(extra)) {
+    const lower = name.toLowerCase();
+    for (const existing of Object.keys(merged)) {
+      if (existing.toLowerCase() === lower) delete merged[existing];
+    }
+    merged[name] = value;
+  }
+  return merged;
+}
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  return Object.keys(headers).some((candidate) => candidate.toLowerCase() === name);
+}
+
+async function discard(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+  }
 }

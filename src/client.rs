@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use nsh_core::access::parse_url;
 use nsh_core::platform::{HttpBody, HttpCache, HttpHead, HttpRequest};
-use nsh_core::prelude::HttpResponse;
+use nsh_core::prelude::{HttpResponse, Owner, spawn};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::auth::{Flight, LeadGuard, SingleFlight, TokenProvider, Waited};
+use crate::auth::{Flight, LeadGuard, REFRESH_TIMEOUT, SingleFlight, TokenProvider};
 use crate::error::Error;
 use crate::middleware::{BoxFuture, Middleware, Request, Response, chain};
 use crate::monitor::{NetworkEvent, Observer};
@@ -35,7 +35,10 @@ pub struct CallOptions {
     pub headers: Vec<(String, String)>,
     pub timeout_ms: Option<u64>,
     pub retry: Option<RetryPolicy>,
+    pub initiator: Option<String>,
 }
+
+pub const DEFAULT_TIMEOUT_MS: u64 = 300_000;
 
 impl CallOptions {
     pub fn new() -> Self {
@@ -67,9 +70,53 @@ impl CallOptions {
     }
 
     #[must_use]
+    pub fn without_timeout(mut self) -> Self {
+        self.timeout_ms = Some(0);
+        self
+    }
+
+    #[must_use]
     pub fn retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = Some(retry);
         self
+    }
+
+    #[must_use]
+    pub fn initiator(mut self, initiator: impl Into<String>) -> Self {
+        self.initiator = Some(initiator.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Wire {
+    follow_redirects: bool,
+    cache: HttpCache,
+    transfer: bool,
+}
+
+impl Default for Wire {
+    fn default() -> Self {
+        Self {
+            follow_redirects: true,
+            cache: HttpCache::Default,
+            transfer: false,
+        }
+    }
+}
+
+impl Wire {
+    fn transfer() -> Self {
+        Self {
+            transfer: true,
+            ..Self::default()
+        }
+    }
+
+    fn accepts(self, status: u16) -> bool {
+        (200..300).contains(&status)
+            || status == 304
+            || (!self.follow_redirects && (300..400).contains(&status))
     }
 }
 
@@ -79,12 +126,14 @@ struct Inner {
     base_url: String,
     headers: Vec<(String, String)>,
     timeout: Option<Duration>,
+    transfer_timeout: Option<Duration>,
     retry: RetryPolicy,
     middleware: Vec<Arc<dyn Middleware>>,
     observer: Option<Observer>,
     token: Option<Arc<dyn TokenProvider>>,
     transport: Arc<dyn Transport>,
-    refresh: SingleFlight,
+    initiator: Option<String>,
+    refresh: Arc<SingleFlight>,
     noise: Mutex<u64>,
 }
 
@@ -108,6 +157,7 @@ impl HttpClient {
             observer: None,
             token: None,
             transport: Arc::new(NshTransport),
+            initiator: None,
         }
     }
 
@@ -195,7 +245,21 @@ impl HttpClient {
         path: &str,
         options: &CallOptions,
     ) -> Result<HttpResponse, Error> {
-        self.run(method, path, None, options, false, None).await
+        self.run(method, path, None, options, Wire::default()).await
+    }
+
+    pub(crate) async fn transfer(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<Vec<u8>>,
+        options: &CallOptions,
+    ) -> Result<HttpResponse, Error> {
+        let body = body.map(|bytes| {
+            let content_type = sniffed_content_type(&bytes);
+            (bytes, content_type)
+        });
+        self.run(method, url, body, options, Wire::transfer()).await
     }
 
     async fn method_with_body<B: Serialize, T: DeserializeOwned>(
@@ -209,8 +273,9 @@ impl HttpClient {
             message: e.to_string(),
             body: String::new(),
         })?;
+        let body = Some((bytes, "application/json"));
         let response = self
-            .run(method, path, Some(bytes), options, false, None)
+            .run(method, path, body, options, Wire::default())
             .await?;
         self.decode(response)
     }
@@ -219,22 +284,38 @@ impl HttpClient {
         &self,
         method: &str,
         path: &str,
-        body: Option<Vec<u8>>,
+        body: Option<(Vec<u8>, &str)>,
         options: &CallOptions,
-        replayed: bool,
-        forced_token: Option<String>,
+        wire: Wire,
     ) -> Result<HttpResponse, Error> {
-        let client = &self.0;
-        if client.base_url.is_empty() && !is_absolute(path) {
+        if let Some((name, _)) = options
+            .params
+            .iter()
+            .find(|(_, value)| value == "." || value == "..")
+        {
+            return Err(Error::Network {
+                message: format!("the path param `{name}` cannot be \".\" or \"..\""),
+            });
+        }
+        let url = self.resolve(path, &options.params, &options.query)?;
+        let body = body.map(|(bytes, content_type)| (bytes, content_type.to_owned()));
+        self.run_url(method, &url, body, options, wire, None).await
+    }
+
+    fn resolve(
+        &self,
+        path: &str,
+        params: &[(String, String)],
+        query: &[(String, String)],
+    ) -> Result<String, Error> {
+        let base = &self.0.base_url;
+        if base.is_empty() && !is_absolute(path) {
             return Err(Error::Network {
                 message: "no base url is set on this client (HttpClient::builder().base_url(..))"
                     .to_owned(),
             });
         }
-        let url = build_url(&client.base_url, path, &options.params, &options.query);
-        let body = body.map_or(HttpBody::Empty, HttpBody::Bytes);
-        self.run_url(method, &url, body, options, replayed, forced_token)
-            .await
+        Ok(build_url(base, path, params, query))
     }
 
     pub async fn send_request(&self, request: HttpRequest) -> Result<HttpResponse, Error> {
@@ -243,14 +324,32 @@ impl HttpClient {
             url,
             headers,
             body,
-            follow_redirects: _,
-            cache: _,
+            follow_redirects,
+            cache,
         } = request;
+        let body = match body {
+            HttpBody::Empty => None,
+            HttpBody::Bytes(bytes) => {
+                let content_type = sniffed_content_type(&bytes).to_owned();
+                Some((bytes, content_type))
+            }
+            HttpBody::Stream => return Err(stream_unsupported()),
+        };
+        let url = if is_absolute(&url) {
+            url
+        } else {
+            self.resolve(&url, &[], &[])?
+        };
         let options = CallOptions {
             headers,
             ..CallOptions::default()
         };
-        self.run_url(&method, &url, body, &options, false, None)
+        let wire = Wire {
+            follow_redirects,
+            cache,
+            transfer: false,
+        };
+        self.run_url(&method, &url, body, &options, wire, None)
             .await
     }
 
@@ -258,43 +357,40 @@ impl HttpClient {
         &self,
         method: &str,
         url: &str,
-        body: HttpBody,
+        body: Option<(Vec<u8>, String)>,
         options: &CallOptions,
-        replayed: bool,
+        wire: Wire,
         forced_token: Option<String>,
     ) -> Result<HttpResponse, Error> {
-        if body == HttpBody::Stream {
-            return Err(stream_unsupported());
-        }
-        let bytes = match body {
-            HttpBody::Bytes(bytes) => Some(bytes),
-            HttpBody::Empty | HttpBody::Stream => None,
-        };
         let client = &self.0;
+        let replayed = forced_token.is_some();
         let retry = options
             .retry
             .clone()
             .unwrap_or_else(|| client.retry.clone());
-        let timeout = options
-            .timeout_ms
-            .map(Duration::from_millis)
-            .or(client.timeout);
+        let timeout = match options.timeout_ms {
+            Some(0) => None,
+            Some(ms) => Some(Duration::from_millis(ms)),
+            None if wire.transfer => client.transfer_timeout,
+            None => client.timeout,
+        };
         let mut attempts_done = 0_u32;
         loop {
-            let sent = self
+            let refreshes_seen = client.refresh.refreshes();
+            let (outcome, sent_token) = self
                 .attempt(
                     method,
                     url,
-                    bytes.clone(),
+                    body.as_ref(),
                     options,
+                    wire,
                     timeout,
                     forced_token.clone(),
                 )
                 .await;
             attempts_done += 1;
-            let (outcome, sent_token) = sent;
             let outcome = outcome.and_then(|response| {
-                if (200..300).contains(&response.status) || response.status == 304 {
+                if wire.accepts(response.status) {
                     Ok(response)
                 } else {
                     Err(Error::HttpStatus {
@@ -339,27 +435,28 @@ impl HttpClient {
                         client.token.as_ref(),
                         sent_token.as_deref(),
                     ) {
-                        let fresh = match client.refresh.begin() {
+                        let joined = match client.refresh.begin(refreshes_seen) {
+                            Flight::Fresh(token) => Ok(Ok(token)),
+                            Flight::Follow => Timed::new(client.refresh.wait(), timeout).await,
                             Flight::Lead(guard) => {
-                                refresh_and_publish(guard, provider, expired).await
-                            }
-                            Flight::Follow => {
-                                await_refresh(&client.refresh, provider, expired).await
+                                start_refresh(guard, provider.clone(), expired.to_owned());
+                                Timed::new(client.refresh.wait(), timeout).await
                             }
                         };
-                        match fresh {
-                            Ok(fresh) => {
+                        match joined {
+                            Ok(Ok(fresh)) => {
                                 return Box::pin(self.run_url(
                                     method,
                                     url,
-                                    bytes.map_or(HttpBody::Empty, HttpBody::Bytes),
+                                    body,
                                     options,
-                                    true,
+                                    wire,
                                     Some(fresh),
                                 ))
                                 .await;
                             }
-                            Err(message) => return Err(Error::Network { message }),
+                            Ok(Err(refused)) => return Err(refused),
+                            Err(()) => return Err(Error::Timeout),
                         }
                     }
                     return Err(error);
@@ -368,40 +465,43 @@ impl HttpClient {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn attempt(
         &self,
         method: &str,
         url: &str,
-        body: Option<Vec<u8>>,
+        body: Option<&(Vec<u8>, String)>,
         options: &CallOptions,
+        wire: Wire,
         timeout: Option<Duration>,
         forced_token: Option<String>,
     ) -> (Result<Response, Error>, Option<String>) {
         let client = &self.0;
-        let token = match forced_token {
-            Some(token) => Some(token),
-            None => match &client.token {
-                Some(provider) => match provider.token().await {
-                    Ok(token) => Some(token),
-                    Err(message) => {
-                        let error = Error::Network { message };
-                        return (Err(error), None);
-                    }
-                },
-                None => None,
-            },
-        };
-
         let mut headers = client.headers.clone();
         for (name, value) in &options.headers {
             set_header(&mut headers, name, value);
         }
-        if body.as_ref().is_some_and(|b| !b.is_empty())
-            && !headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        let token_limit = if wire.transfer {
+            timeout.or(client.timeout)
+        } else {
+            timeout
+        };
+        let token = match &client.token {
+            Some(provider) if !has_header(&headers, "authorization") => match forced_token {
+                Some(token) => Some(token),
+                None => match Timed::new(provider.token(), token_limit).await {
+                    Ok(Ok(token)) => Some(token),
+                    Ok(Err(message)) => return (Err(Error::Network { message }), None),
+                    Err(()) => return (Err(Error::Timeout), None),
+                },
+            },
+            _ => None,
+        };
+        if let Some((bytes, content_type)) = body
+            && !bytes.is_empty()
+            && !has_header(&headers, "content-type")
         {
-            set_header(&mut headers, "content-type", "application/json");
+            set_header(&mut headers, "content-type", content_type);
         }
         if let Some(token) = &token {
             set_header(&mut headers, "authorization", &format!("Bearer {token}"));
@@ -410,9 +510,9 @@ impl HttpClient {
             method: method.to_owned(),
             url: url.to_owned(),
             headers,
-            body: body.map_or(HttpBody::Empty, HttpBody::Bytes),
-            follow_redirects: true,
-            cache: HttpCache::Default,
+            body: body.map_or(HttpBody::Empty, |(bytes, _)| HttpBody::Bytes(bytes.clone())),
+            follow_redirects: wire.follow_redirects,
+            cache: wire.cache,
         };
 
         let started_at_ms = nsh_core::time::unix_ms();
@@ -421,10 +521,20 @@ impl HttpClient {
 
         let transport = client.transport.clone();
         let middleware = client.middleware.clone();
-        let outcome = send(&middleware, transport, request.clone(), timeout).await;
+        let outcome = send(&middleware, transport, request.clone(), wire, timeout).await;
 
         if let Some(observer) = &client.observer {
-            observer(&network_event(&id, &request, &outcome, started_at_ms, t0));
+            let mut event = network_event(&id, &request, &outcome, started_at_ms, t0);
+            if let Ok(response) = &outcome
+                && !wire.accepts(response.status)
+            {
+                event.error = Some(format!("http {}", response.status));
+            }
+            event.initiator = options
+                .initiator
+                .clone()
+                .or_else(|| client.initiator.clone());
+            observer(&event);
         }
         (outcome, token)
     }
@@ -437,7 +547,12 @@ impl HttpClient {
                 headers: response.head.headers,
             });
         }
-        serde_json::from_slice::<T>(&response.body).map_err(|message| Error::Decode {
+        let body = if response.body.is_empty() {
+            b"null".as_slice()
+        } else {
+            &response.body
+        };
+        serde_json::from_slice::<T>(body).map_err(|message| Error::Decode {
             message: message.to_string(),
             body: String::from_utf8_lossy(&response.body).into_owned(),
         })
@@ -448,6 +563,7 @@ async fn send(
     middleware: &[Arc<dyn Middleware>],
     transport: Arc<dyn Transport>,
     request: HttpRequest,
+    wire: Wire,
     timeout: Option<Duration>,
 ) -> Result<Response, Error> {
     let terminal = Box::new(
@@ -462,8 +578,8 @@ async fn send(
                     } else {
                         HttpBody::Bytes(request.body)
                     },
-                    follow_redirects: true,
-                    cache: HttpCache::Default,
+                    follow_redirects: wire.follow_redirects,
+                    cache: wire.cache,
                 };
                 match Timed::new(transport.fetch(http), timeout).await {
                     Ok(Ok(response)) => Ok(Response {
@@ -491,7 +607,7 @@ async fn send(
     whole(request).await
 }
 
-struct Timed<F> {
+pub(crate) struct Timed<F> {
     fut: F,
     delay: Option<nsh_core::prelude::Delay>,
 }
@@ -500,7 +616,7 @@ impl<F> Timed<F>
 where
     F: Future + Unpin,
 {
-    fn new(fut: F, timeout: Option<Duration>) -> Self {
+    pub(crate) fn new(fut: F, timeout: Option<Duration>) -> Self {
         Self {
             fut,
             delay: timeout.map(nsh_core::prelude::timer),
@@ -534,47 +650,31 @@ fn stream_unsupported() -> Error {
     }
 }
 
-async fn await_refresh(
-    flight: &SingleFlight,
-    provider: &Arc<dyn TokenProvider>,
-    expired: &str,
-) -> Result<String, String> {
-    loop {
-        match flight.wait().await {
-            Waited::Result(result) => return result,
-            Waited::Abandoned => {
-                if let Flight::Lead(guard) = flight.begin() {
-                    return refresh_and_publish(guard, provider, expired).await;
-                }
-            }
-        }
+fn start_refresh(guard: LeadGuard, provider: Arc<dyn TokenProvider>, expired: String) {
+    Owner::detached().run(|| {
+        spawn(async move {
+            let refresh = provider.refresh(&expired);
+            let result = match Timed::new(refresh, Some(REFRESH_TIMEOUT)).await {
+                Ok(answer) => answer.map_err(|message| Error::Network { message }),
+                Err(()) => Err(Error::Timeout),
+            };
+            guard.finish(result);
+        });
+    });
+}
+
+fn sniffed_content_type(bytes: &[u8]) -> &'static str {
+    if serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok() {
+        "application/json"
+    } else {
+        "application/octet-stream"
     }
 }
 
-async fn refresh_and_publish(
-    guard: LeadGuard<'_>,
-    provider: &Arc<dyn TokenProvider>,
-    expired: &str,
-) -> Result<String, String> {
-    let result = provider.refresh(expired).await;
-    guard.finish(result.clone());
-    result
-}
-
-fn encode_query(value: &str) -> String {
-    encode(value, false)
-}
-
-fn encode_param(value: &str) -> String {
-    encode(value, true)
-}
-
-fn encode(value: &str, allow_slash: bool) -> String {
+fn encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
-        let keep = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'.' | b'_' | b'~')
-            || (allow_slash && byte == b'/');
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
         if keep {
             out.push(byte as char);
         } else {
@@ -590,10 +690,7 @@ fn build_url(
     params: &[(String, String)],
     query: &[(String, String)],
 ) -> String {
-    let mut path = path.to_owned();
-    for (name, value) in params {
-        path = path.replace(&format!(":{name}"), &encode_param(value));
-    }
+    let path = fill_params(path, params);
     let base = base.trim_end_matches('/');
     let mut url = if is_absolute(&path) {
         path
@@ -605,12 +702,41 @@ fn build_url(
     if !query.is_empty() {
         let pairs: Vec<String> = query
             .iter()
-            .map(|(name, value)| format!("{}={}", encode_query(name), encode_query(value)))
+            .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
             .collect();
         url.push(if url.contains('?') { '&' } else { '?' });
         url.push_str(&pairs.join("&"));
     }
     url
+}
+
+fn fill_params(path: &str, params: &[(String, String)]) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut rest = path;
+    while let Some(at) = rest.find(':') {
+        let after = &rest[at + 1..];
+        let named = params
+            .iter()
+            .filter(|(name, _)| {
+                after.strip_prefix(name.as_str()).is_some_and(|tail| {
+                    !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+            .max_by_key(|(name, _)| name.len());
+        out.push_str(&rest[..at]);
+        match named {
+            Some((name, value)) => {
+                out.push_str(&encode(value));
+                rest = &after[name.len()..];
+            }
+            None => {
+                out.push(':');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn is_absolute(path: &str) -> bool {
@@ -634,6 +760,12 @@ fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
     } else {
         headers.push((name.to_owned(), value.to_owned()));
     }
+}
+
+fn has_header(headers: &[(String, String)], name: &str) -> bool {
+    headers
+        .iter()
+        .any(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
 }
 
 fn retry_after_of(error: &Error) -> Option<Duration> {
@@ -697,9 +829,16 @@ pub struct HttpClientBuilder {
     observer: Option<Observer>,
     token: Option<Arc<dyn TokenProvider>>,
     transport: Arc<dyn Transport>,
+    initiator: Option<String>,
 }
 
 impl HttpClientBuilder {
+    #[must_use]
+    pub fn initiator(mut self, initiator: impl Into<String>) -> Self {
+        self.initiator = Some(initiator.into());
+        self
+    }
+
     #[must_use]
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
@@ -721,7 +860,7 @@ impl HttpClientBuilder {
 
     #[must_use]
     pub fn without_timeout(mut self) -> Self {
-        self.timeout_ms = None;
+        self.timeout_ms = Some(0);
         self
     }
 
@@ -760,13 +899,20 @@ impl HttpClientBuilder {
         HttpClient(Arc::new(Inner {
             base_url: self.base_url,
             headers: self.headers,
-            timeout: self.timeout_ms.map(Duration::from_millis),
+            timeout: Some(self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis),
+            transfer_timeout: self
+                .timeout_ms
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis),
             retry: self.retry,
             middleware: self.middleware,
             observer: self.observer,
             token: self.token,
             transport: self.transport,
-            refresh: SingleFlight::default(),
+            initiator: self.initiator,
+            refresh: Arc::default(),
             noise: Mutex::new(0x853c_49e6_748f_ea9b),
         }))
     }

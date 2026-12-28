@@ -1,6 +1,10 @@
 import type { HttpClient } from "./client";
 import { errorFromRejection, HttpError } from "./errors";
 import { noRetries, retryDelayMs, type RetryPolicy } from "./retry";
+import { pause } from "./wait";
+
+const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
+const LONGEST_TIMER_MS = 2_147_483_647;
 
 export interface SseEvent {
   id: string | null;
@@ -22,6 +26,7 @@ export interface SseOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   reconnect?: RetryPolicy;
+  idleTimeoutMs?: number;
   onOpen?: (connection: SseConnection) => void;
   onError?: (error: HttpError) => void;
   onRetry?: (retryMs: number) => void;
@@ -51,6 +56,8 @@ export function connectEventSource(
     closed = true;
   }, { once: true });
 
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+
   const discardBody = async (response: Response): Promise<void> => {
     try {
       await response.body?.cancel();
@@ -58,15 +65,24 @@ export function connectEventSource(
     }
   };
 
-  const consume = async (response: Response): Promise<void> => {
+  const consume = async (response: Response, signal: AbortSignal, heard: () => void): Promise<void> => {
     const reader = response.body?.getReader();
     if (reader === undefined) return;
-    const parser = new SseParser();
+    const stop = (): void => {
+      reader.cancel().catch(() => {});
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    const parser = new SseParser(lastEventId);
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        for (const event of parser.push(value)) onEvent(event);
+        heard();
+        for (const event of parser.push(value)) {
+          lastEventId = parser.lastEventId;
+          if (closed) return;
+          onEvent(event);
+        }
         lastEventId = parser.lastEventId;
         if (parser.retryMs !== null && parser.retryMs !== retryOverrideMs) {
           retryOverrideMs = parser.retryMs;
@@ -76,44 +92,78 @@ export function connectEventSource(
       for (const event of parser.end()) onEvent(event);
     } finally {
       lastEventId = parser.lastEventId;
+      signal.removeEventListener("abort", stop);
+      stop();
     }
+  };
+
+  const connect = async (): Promise<boolean> => {
+    const headers: Record<string, string> = { accept: "text/event-stream", ...options.headers };
+    if (lastEventId !== null && lastEventId !== "") headers["last-event-id"] = lastEventId;
+    const watchdog = new AbortController();
+    const signal = AbortSignal.any([composed, watchdog.signal]);
+    let idle = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const heard = (): void => {
+      clearTimeout(timer);
+      if (!(idleTimeoutMs > 0) || idleTimeoutMs === Number.POSITIVE_INFINITY) return;
+      timer = setTimeout(() => {
+        idle = true;
+        watchdog.abort();
+      }, Math.min(idleTimeoutMs, LONGEST_TIMER_MS));
+    };
+    const silent = (): HttpError => new HttpError("timeout", `timed out: the event stream sent nothing for ${idleTimeoutMs} ms`);
+    try {
+      heard();
+      const response = await client.send({ method: "GET", url, headers }, { signal, timeoutMs: null, retry: noRetries });
+      if (closed) return false;
+      if (!response.ok) {
+        await discardBody(response);
+        options.onError?.(new HttpError("http-status", `HTTP ${response.status}`, { status: response.status }));
+        return false;
+      }
+      const contentType = response.headers.get("content-type") ?? "";
+      if (!contentType.includes("text/event-stream")) {
+        await discardBody(response);
+        options.onError?.(
+          new HttpError("network", `the SSE connect answered ${response.status} without a text/event-stream body`),
+        );
+        return false;
+      }
+      attempt = 0;
+      options.onOpen?.(handle);
+      heard();
+      await consume(response, signal, heard);
+      if (idle) throw silent();
+    } catch (cause) {
+      throw idle ? silent() : cause;
+    } finally {
+      clearTimeout(timer);
+    }
+    return true;
   };
 
   const run = async (): Promise<void> => {
     while (!closed) {
-      const headers: Record<string, string> = { accept: "text/event-stream", ...options.headers };
-      if (lastEventId !== null) headers["last-event-id"] = lastEventId;
       try {
-        const response = await client.send({ method: "GET", url, headers }, { signal: composed, timeoutMs: null, retry: noRetries });
-        if (closed) return;
-        if (!response.ok) {
-          await discardBody(response);
-          options.onError?.(new HttpError("http-status", `HTTP ${response.status}`, { status: response.status }));
-          return;
-        }
-        const contentType = response.headers.get("content-type") ?? "";
-        if (!contentType.includes("text/event-stream")) {
-          await discardBody(response);
-          options.onError?.(
-            new HttpError("network", `the SSE connect answered ${response.status} without a text/event-stream body`),
-          );
-          return;
-        }
-        attempt = 0;
-        options.onOpen?.(handle);
-        await consume(response);
+        if (!(await connect())) return;
       } catch (cause) {
         if (closed) return;
+        const error = errorFromRejection(cause);
+        options.onError?.(error);
+        if (error.kind === "refused") return;
         attempt += 1;
-        options.onError?.(errorFromRejection(cause));
         if (attempt >= policy.maxRetries) {
           options.onError?.(new HttpError("network", `gave up after ${attempt} failed connections`));
           return;
         }
       }
       if (closed) return;
-      await sleep(retryOverrideMs ?? retryDelayMs(policy, attempt));
-      if (closed) return;
+      try {
+        await pause(retryOverrideMs ?? retryDelayMs(policy, attempt), composed);
+      } catch {
+        return;
+      }
     }
   };
 
@@ -129,13 +179,19 @@ export function connectEventSource(
 }
 
 class SseParser {
-  lastEventId: string | null = null;
+  lastEventId: string | null;
   retryMs: number | null = null;
+  private pendingId: string | null;
   private buffer = "";
   private data = "";
   private eventType = "message";
   private decoder = new TextDecoder();
   private started = false;
+
+  constructor(lastEventId: string | null) {
+    this.lastEventId = lastEventId;
+    this.pendingId = lastEventId;
+  }
 
   push(chunk: Uint8Array): SseEvent[] {
     let text = this.decoder.decode(chunk, { stream: true });
@@ -206,7 +262,7 @@ class SseParser {
         this.eventType = value;
         return null;
       case "id":
-        if (!value.includes("\0")) this.lastEventId = value;
+        if (!value.includes("\0")) this.pendingId = value;
         return null;
       case "retry": {
         const ms = Number(value);
@@ -219,6 +275,7 @@ class SseParser {
   }
 
   private dispatch(): SseEvent | null {
+    this.lastEventId = this.pendingId;
     if (this.data === "") {
       this.eventType = "message";
       return null;
@@ -235,7 +292,3 @@ class SseParser {
 }
 
 const U64_MAX_MS = 18_446_744_073_709_551_615;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.min(ms, 2_147_483_647)));
-}

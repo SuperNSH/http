@@ -1,9 +1,10 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Waker;
+use std::time::Duration;
 
+use crate::error::Error;
 use crate::middleware::BoxFuture;
 
 pub trait TokenProvider: Send + Sync + 'static {
@@ -11,48 +12,51 @@ pub trait TokenProvider: Send + Sync + 'static {
     fn refresh(&self, expired: &str) -> BoxFuture<Result<String, String>>;
 }
 
-pub(crate) enum Flight<'a> {
-    Lead(LeadGuard<'a>),
+pub(crate) const REFRESH_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub(crate) enum Flight {
+    Lead(LeadGuard),
     Follow,
+    Fresh(String),
 }
 
-pub(crate) enum Waited {
-    Result(Result<String, String>),
-    Abandoned,
-}
-
+#[derive(Default)]
 struct FlightState {
     running: bool,
-    generation: u64,
-    result: Option<Result<String, String>>,
+    result: Option<Result<String, Error>>,
     wakers: Vec<Waker>,
+    refreshes: u64,
+    latest: String,
 }
 
 #[derive(Default)]
 pub(crate) struct SingleFlight {
-    state: Mutex<Option<FlightState>>,
-    next_generation: AtomicU64,
+    state: Mutex<FlightState>,
 }
 
 impl SingleFlight {
-    pub fn begin(&self) -> Flight<'_> {
-        let mut state = self
-            .state
+    fn state(&self) -> MutexGuard<'_, FlightState> {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(state.as_ref(), Some(slot) if slot.running) {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn refreshes(&self) -> u64 {
+        self.state().refreshes
+    }
+
+    pub fn begin(self: &Arc<Self>, seen: u64) -> Flight {
+        let mut state = self.state();
+        if state.running {
             return Flight::Follow;
         }
-        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-        *state = Some(FlightState {
-            running: true,
-            generation,
-            result: None,
-            wakers: Vec::new(),
-        });
+        if state.refreshes > seen {
+            return Flight::Fresh(state.latest.clone());
+        }
+        state.running = true;
+        state.result = None;
         Flight::Lead(LeadGuard {
-            flight: self,
-            generation,
+            flight: self.clone(),
             finished: false,
         })
     }
@@ -60,52 +64,39 @@ impl SingleFlight {
     pub fn wait(&self) -> Waiter<'_> {
         Waiter { flight: self }
     }
-}
 
-pub(crate) struct LeadGuard<'a> {
-    flight: &'a SingleFlight,
-    generation: u64,
-    finished: bool,
-}
-
-impl LeadGuard<'_> {
-    pub fn finish(mut self, result: Result<String, String>) {
-        self.finished = true;
-        let mut state = self
-            .flight
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(slot) = state.as_mut()
-            && slot.generation == self.generation
-        {
-            slot.running = false;
-            slot.result = Some(result);
-            for waker in slot.wakers.drain(..) {
-                waker.wake();
-            }
+    fn publish(&self, result: Result<String, Error>) {
+        let mut state = self.state();
+        state.running = false;
+        if let Ok(token) = &result {
+            state.refreshes += 1;
+            state.latest = token.clone();
+        }
+        state.result = Some(result);
+        for waker in state.wakers.drain(..) {
+            waker.wake();
         }
     }
 }
 
-impl Drop for LeadGuard<'_> {
+pub(crate) struct LeadGuard {
+    flight: Arc<SingleFlight>,
+    finished: bool,
+}
+
+impl LeadGuard {
+    pub fn finish(mut self, result: Result<String, Error>) {
+        self.finished = true;
+        self.flight.publish(result);
+    }
+}
+
+impl Drop for LeadGuard {
     fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
-        let mut state = self
-            .flight
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(slot) = state.as_mut()
-            && slot.generation == self.generation
-            && slot.running
-        {
-            slot.running = false;
-            for waker in slot.wakers.drain(..) {
-                waker.wake();
-            }
+        if !self.finished {
+            self.flight.publish(Err(Error::Network {
+                message: "the token refresh stopped before it answered".to_owned(),
+            }));
         }
     }
 }
@@ -115,30 +106,18 @@ pub(crate) struct Waiter<'a> {
 }
 
 impl Future for Waiter<'_> {
-    type Output = Waited;
+    type Output = Result<String, Error>;
 
     fn poll(
         self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         use std::task::Poll;
-        let mut state = self
-            .flight
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match state.as_mut() {
-            Some(slot) => {
-                if let Some(result) = slot.result.clone() {
-                    return Poll::Ready(Waited::Result(result));
-                }
-                if !slot.running {
-                    return Poll::Ready(Waited::Abandoned);
-                }
-                slot.wakers.push(cx.waker().clone());
-                Poll::Pending
-            }
-            None => Poll::Ready(Waited::Abandoned),
+        let mut state = self.flight.state();
+        if let Some(result) = state.result.clone() {
+            return Poll::Ready(result);
         }
+        state.wakers.push(cx.waker().clone());
+        Poll::Pending
     }
 }

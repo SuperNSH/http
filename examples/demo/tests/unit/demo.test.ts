@@ -38,6 +38,29 @@ describe("base discovery", () => {
     await app.waitFor("id:base-wait");
   });
 
+  test("the demo waits for a server that is slow to answer", async () => {
+    const app = await open("../../App.tsx", {
+      clock: {},
+      network: { "GET http://127.0.0.1:8123/health": { body: { ok: true }, delay: 1500 } },
+    });
+    await app.waitFor("text:base http://127.0.0.1:8123");
+  });
+
+  test("the demo tries again until a server answers, and says why it is waiting", async () => {
+    let calls = 0;
+    const app = await open("../../App.tsx", {
+      clock: {},
+      network: {
+        "GET http://127.0.0.1:8123/health": () => {
+          calls += 1;
+          return calls === 1 ? { error: "network is unreachable" } : { body: { ok: true } };
+        },
+      },
+    });
+    await app.waitFor("text:/127\\.0\\.0\\.1:8123: .*network is unreachable/");
+    await app.waitFor("text:base http://127.0.0.1:8123");
+  });
+
   test("the demo finds a server deeper in the window — the 8123-already-taken case", async () => {
     const app = await open("../../App.tsx", {
       clock: {},

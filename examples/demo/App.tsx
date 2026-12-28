@@ -9,7 +9,19 @@ const CANDIDATES = [
   ...PORTS.map((port) => `http://127.0.0.1:${port}`),
   ...PORTS.map((port) => `http://10.0.2.2:${port}`),
 ];
-const PROBE_TIMEOUT = 500;
+const PROBE_TIMEOUT = 3_000;
+const PROBE_RETRY = 2_000;
+
+async function probe(candidate: string): Promise<string> {
+  try {
+    const response = await fetch(`${candidate}/health`, { signal: AbortSignal.timeout(PROBE_TIMEOUT) });
+    const body = (await response.json()) as { ok?: unknown };
+    if (!response.ok || body.ok !== true) throw new Error("not the echo server");
+    return candidate;
+  } catch (error) {
+    throw new Error(`${candidate}: ${(error as Error).message}`);
+  }
+}
 
 interface ScreenProps {
   url: () => string;
@@ -265,21 +277,20 @@ const HINTS: Record<string, string> = {
 function App() {
   const base = signal<string | null | undefined>(undefined);
   const screen = signal<string | null>(null);
-  void (async () => {
+  const failure = signal("");
+  const discover = async () => {
     try {
-      const winner = await Promise.any(
-        CANDIDATES.map(async (candidate) => {
-          const response = await fetch(`${candidate}/health`, { signal: AbortSignal.timeout(PROBE_TIMEOUT) });
-          const body = (await response.json()) as { ok?: unknown };
-          if (!response.ok || body.ok !== true) throw new Error(`${candidate}: not the echo server`);
-          return candidate;
-        }),
-      );
-      base.set(winner);
-    } catch {
+      base.set(await Promise.any(CANDIDATES.map(probe)));
+    } catch (error) {
+      const errors = (error as AggregateError).errors as Error[];
+      const report = [errors[0], errors[PORTS.length]].map((each) => each.message).join("\n");
+      if (report !== failure()) console.log(`no echo server\n${report}`);
+      failure.set(report);
       base.set(null);
+      setTimeout(discover, PROBE_RETRY);
     }
-  })();
+  };
+  void discover();
   const baseLabel = () =>
     base() === undefined
       ? "probing"
@@ -294,7 +305,19 @@ function App() {
       <Text testID="base" class="text-sm text-muted-foreground">
         {`base ${baseLabel()}`}
       </Text>
-      <If when={base()} else={<Text testID="base-wait" class="text-sm text-muted-foreground">waiting for the echo server</Text>}>
+      <If
+        when={base()}
+        else={
+          <View class="gap-1">
+            <Text testID="base-wait" class="text-sm text-muted-foreground">
+              waiting for the echo server
+            </Text>
+            <Text testID="base-error" class="text-xs text-muted-foreground">
+              {failure()}
+            </Text>
+          </View>
+        }
+      >
         {(url) => (
           <If
             when={screen()}

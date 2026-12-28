@@ -1,7 +1,7 @@
 import { type JSX, mount, signal, Text, View } from "nsh";
 import { createClient } from "nsh-http";
 import type { HttpError } from "nsh-http";
-import { encodeMultipart, uploadBytes, uploadMultipart, type MultipartEncoding, type UploadPart } from "nsh-http";
+import { encodeMultipart, uploadBytes, uploadMultipart, type MultipartEncoding, type UploadPart, type UploadProgress } from "nsh-http";
 
 const BASE = "http://127.0.0.1:8123";
 
@@ -38,10 +38,10 @@ function UploadScreen() {
   const collideOut = signal("pending");
   const boundaryOut = signal("pending");
   const rerollOut = signal("pending");
-  const noteProgress = (progress: { phase: "encoded" | "sent"; sentBytes: number | null; totalBytes: number | null }): void => {
+  const noteProgress = (progress: UploadProgress): void => {
     const shown = `${progress.sentBytes === null ? "null" : progress.sentBytes} ${progress.totalBytes === null ? "null" : progress.totalBytes}`;
     if (progress.phase === "encoded") encoded.set(shown);
-    else sent.set(shown);
+    else if (progress.phase === "sent") sent.set(shown);
   };
   const fail = (e: HttpError): void => status.set(`${e.kind} ${e.status ?? ""}`);
   const formSend = (): void => {

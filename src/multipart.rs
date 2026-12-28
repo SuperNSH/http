@@ -1,10 +1,9 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nsh_core::platform::HttpRequest;
 use nsh_core::prelude::HttpResponse;
 
-use crate::client::HttpClient;
+use crate::client::{CallOptions, HttpClient};
 use crate::error::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,10 +102,14 @@ impl MultipartForm {
     }
 
     pub fn content_type(&self) -> String {
-        format!("multipart/form-data; boundary={}", self.boundary)
+        content_type_of(&self.boundary)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, MultipartError> {
+        Ok(self.encoded()?.1)
+    }
+
+    fn encoded(&self) -> Result<(String, Vec<u8>), MultipartError> {
         let mut boundary = self.boundary.clone();
         for _ in 0..8 {
             if parts_contain(&self.parts, &boundary) {
@@ -116,7 +119,8 @@ impl MultipartForm {
                 boundary = generate_boundary();
                 continue;
             }
-            return Ok(encode_with(&self.parts, &boundary));
+            let body = encode_with(&self.parts, &boundary);
+            return Ok((content_type_of(&boundary), body));
         }
         Err(MultipartError::BoundaryCollision)
     }
@@ -126,15 +130,27 @@ impl MultipartForm {
         client: &HttpClient,
         url: impl AsRef<str>,
     ) -> Result<HttpResponse, Error> {
-        let content_type = self.content_type();
-        let body = self.encode().map_err(|error| Error::Network {
+        self.send_with(client, url, &CallOptions::new()).await
+    }
+
+    pub async fn send_with(
+        self,
+        client: &HttpClient,
+        url: impl AsRef<str>,
+        options: &CallOptions,
+    ) -> Result<HttpResponse, Error> {
+        let (content_type, body) = self.encoded().map_err(|error| Error::Network {
             message: error.to_string(),
         })?;
-        let request = HttpRequest::new("POST", url.as_ref())
-            .header("content-type", content_type)
-            .body(body);
-        client.send_request(request).await
+        let options = options.clone().header("content-type", content_type);
+        client
+            .transfer("POST", url.as_ref(), Some(body), &options)
+            .await
     }
+}
+
+fn content_type_of(boundary: &str) -> String {
+    format!("multipart/form-data; boundary={boundary}")
 }
 
 fn boundary_error(boundary: &str) -> Option<String> {
@@ -295,6 +311,17 @@ mod tests {
         let body = generated.encode().unwrap();
         assert!(body.starts_with(b"--"), "re-rolled into a parseable body");
         assert!(!generated.boundary().is_empty());
+    }
+
+    #[test]
+    fn a_rerolled_boundary_is_the_one_the_header_names() {
+        let form = MultipartForm::new();
+        let boundary = form.boundary().to_owned();
+        let form = form.text("a", boundary.clone());
+        let (content_type, body) = form.encoded().unwrap();
+        let named = content_type.rsplit('=').next().unwrap().to_owned();
+        assert_ne!(named, boundary);
+        assert!(body.starts_with(format!("--{named}\r\n").as_bytes()));
     }
 
     #[test]

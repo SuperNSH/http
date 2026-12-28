@@ -139,6 +139,10 @@ pub fn parse_http_date(value: &str) -> Option<f64> {
         clock.next()?.parse::<u32>().ok()?,
         clock.next()?.parse::<u32>().ok()?,
     );
+    let calendar = (1..=9_999).contains(&year) && (1..=31).contains(&day);
+    if !calendar || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
     let days = days_from_civil(year, month, day);
     let seconds =
         days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);

@@ -1,5 +1,5 @@
 import type { HttpClient } from "./client";
-import { HttpError } from "./errors";
+import { errorFromRejection, HttpError } from "./errors";
 
 export interface CacheControl {
   maxAgeMs: number | null;
@@ -49,6 +49,10 @@ export class EtagStore {
   set(key: string, value: unknown, etag: string | null): void {
     this.entries.set(key, { value, etag });
   }
+
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
 }
 
 export interface EtagFetcherOptions {
@@ -79,7 +83,12 @@ export function createEtagFetcher<T>(options: EtagFetcherOptions) {
       }
       return entry.value as T;
     }
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      throw errorFromRejection(cause);
+    }
     if (!response.ok) {
       throw new HttpError("http-status", `HTTP ${response.status}`, {
         status: response.status,
@@ -92,7 +101,8 @@ export function createEtagFetcher<T>(options: EtagFetcherOptions) {
     } catch {
       throw new HttpError("decode", `decode failure: ${text.slice(0, 120)}`);
     }
-    store.set(key, value, response.headers.get("etag"));
+    if (cacheControl(response.headers).noStore) store.delete(key);
+    else store.set(key, value, response.headers.get("etag"));
     return value;
   };
 }
