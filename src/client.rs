@@ -333,6 +333,11 @@ impl HttpClient {
                 let content_type = sniffed_content_type(&bytes).to_owned();
                 Some((bytes, content_type))
             }
+            HttpBody::Shared(data) => {
+                let bytes = data.bytes().to_vec();
+                let content_type = sniffed_content_type(&bytes).to_owned();
+                Some((bytes, content_type))
+            }
             HttpBody::Stream => return Err(stream_unsupported()),
         };
         let url = if is_absolute(&url) {
@@ -599,9 +604,9 @@ async fn send(
         url: request.url,
         headers: request.headers,
         body: match request.body {
-            HttpBody::Empty => Vec::new(),
+            HttpBody::Empty | HttpBody::Stream => Vec::new(),
             HttpBody::Bytes(bytes) => bytes,
-            HttpBody::Stream => Vec::new(),
+            HttpBody::Shared(data) => data.bytes().to_vec(),
         },
     };
     whole(request).await
@@ -817,6 +822,7 @@ fn request_bytes_of(request: &HttpRequest) -> usize {
     match &request.body {
         HttpBody::Empty | HttpBody::Stream => 0,
         HttpBody::Bytes(bytes) => bytes.len(),
+        HttpBody::Shared(data) => data.bytes().len(),
     }
 }
 

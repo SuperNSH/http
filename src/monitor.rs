@@ -306,6 +306,7 @@ fn request_bytes_of(request: &HttpRequest) -> u64 {
     match &request.body {
         HttpBody::Empty | HttpBody::Stream => 0,
         HttpBody::Bytes(bytes) => bytes.len() as u64,
+        HttpBody::Shared(data) => data.bytes().len() as u64,
     }
 }
 
